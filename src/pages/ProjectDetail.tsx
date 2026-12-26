@@ -1,26 +1,118 @@
-import { useMemo, useRef, useState, type ChangeEventHandler } from "react";
-import { formatDistance } from "date-fns";
-import { Calendar, Download, Edit, MessageSquare, Network, Settings2, Upload, Workflow } from "lucide-react";
+import { Fragment, useId, useRef, useState, type ChangeEventHandler } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { ChatConversationPanel } from "@/components/chat/ChatConversationPanel";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { Section } from "@/components/layout/Section";
 import { NodeCard } from "@/components/nodes/NodeCard";
 import { AsyncState } from "@/components/state/AsyncState";
 import { PageSkeleton } from "@/components/state/PageSkeleton";
+import { RunStatus, type StatusTone } from "@/components/state/RunStatus";
 import { TestRunMonitor } from "@/components/testing/TestRunMonitor";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useChatSession } from "@/domain/chat";
+import { useLLMProviders } from "@/domain/llmProviders";
 import { useExecutionHistory, useNodeMutations, useProjectNodes } from "@/domain/nodes";
-import { useProject } from "@/domain/projects";
 import { buildProjectPackage, downloadJson, normalizePackage } from "@/domain/packageFormat";
-import { api } from "@/lib/api";
-import type { Node } from "@/lib/api";
+import { getEffectiveModelName, getPinnedProvider, useProject } from "@/domain/projects";
 import { queryKeys } from "@/domain/queryKeys";
-import { useQueryClient } from "@tanstack/react-query";
+import { api, type ExecutionHistoryItem } from "@/lib/api";
+import { fullTime, timeAgo } from "@/lib/time";
+
+const RUN_STATUS: Record<ExecutionHistoryItem["metadata"]["status"], { tone: StatusTone; label: string }> = {
+  success: { tone: "success", label: "Succeeded" },
+  cached: { tone: "success", label: "Reused saved result" },
+  error: { tone: "error", label: "Failed" },
+  timeout: { tone: "error", label: "Timed out" },
+};
+
+const RUN_SOURCE: Record<ExecutionHistoryItem["source"], string> = { api: "API", chat: "Chat", test: "Test run" };
+
+const RUN_COLUMNS = ["Status", "Tool", "Source", "Duration", "Attempts", "Time", "Result"];
+
+function RunsTable({ runs }: { runs: ExecutionHistoryItem[] }) {
+  const baseId = useId();
+  const [openRuns, setOpenRuns] = useState<string[]>([]);
+
+  const toggle = (runId: string) =>
+    setOpenRuns((current) => (current.includes(runId) ? current.filter((id) => id !== runId) : [...current, runId]));
+
+  return (
+    <div className="rounded-lg border bg-card">
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            {RUN_COLUMNS.map((column) => (
+              <TableHead key={column} scope="col" className="h-10 whitespace-nowrap px-3">
+                {column}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {runs.map((run) => {
+            const { status, duration_ms: duration, attempts } = run.metadata;
+            const view = RUN_STATUS[status] ?? { tone: "neutral" as const, label: status || "Not available" };
+            const isOpen = openRuns.includes(run.execution_id);
+            const resultId = `${baseId}-${run.execution_id}`;
+            const Chevron = isOpen ? ChevronDown : ChevronRight;
+            return (
+              <Fragment key={run.execution_id}>
+                <TableRow>
+                  <TableCell className="whitespace-nowrap px-3 py-2">
+                    <RunStatus tone={view.tone}>{view.label}</RunStatus>
+                  </TableCell>
+                  <TableCell className="px-3 py-2 font-mono">{run.node_name}</TableCell>
+                  <TableCell className="whitespace-nowrap px-3 py-2">{RUN_SOURCE[run.source] ?? run.source}</TableCell>
+                  <TableCell className="whitespace-nowrap px-3 py-2 tabular-nums">
+                    {Number.isFinite(duration) ? `${Math.round(duration)} ms` : "Not available"}
+                  </TableCell>
+                  <TableCell className="px-3 py-2 tabular-nums">{attempts ?? "Not available"}</TableCell>
+                  <TableCell className="whitespace-nowrap px-3 py-2 text-muted-foreground">
+                    <time title={fullTime(run.created_at)}>{timeAgo(run.created_at)}</time>
+                  </TableCell>
+                  <TableCell className="px-3 py-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => toggle(run.execution_id)}
+                      aria-expanded={isOpen}
+                      aria-controls={isOpen ? resultId : undefined}
+                      aria-label={`Result of ${run.node_name}, ${timeAgo(run.created_at)}`}
+                    >
+                      <Chevron aria-hidden="true" />
+                      Result
+                    </Button>
+                  </TableCell>
+                </TableRow>
+                {isOpen ? (
+                  <TableRow id={resultId} className="hover:bg-transparent">
+                    <TableCell colSpan={RUN_COLUMNS.length} className="px-3 pb-3 pt-0">
+                      <pre
+                        tabIndex={0}
+                        role="region"
+                        aria-label={`Result of ${run.node_name}`}
+                        className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted p-3 font-mono text-xs"
+                      >
+                        {JSON.stringify(run.result, null, 2) ?? "No result returned"}
+                      </pre>
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
 
 export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
@@ -33,6 +125,8 @@ export default function ProjectDetail() {
   const queryClient = useQueryClient();
   const projectQuery = useProject(id);
   const nodesQuery = useProjectNodes(id);
+  const providersQuery = useLLMProviders();
+  const providers = providersQuery.data;
   const chatSession = useChatSession(id);
   const { createNode } = useNodeMutations(id);
 
@@ -45,7 +139,7 @@ export default function ProjectDetail() {
 
   const project = projectQuery.data;
   const nodes = nodesQuery.data || [];
-  const rootNode = useMemo(() => nodes.find((node) => node.is_root), [nodes]);
+  const rootNode = nodes.find((node) => node.is_root);
 
   const handleExportProject = async () => {
     if (!project || !id) return;
@@ -54,14 +148,16 @@ export default function ProjectDetail() {
       let payload: Record<string, unknown>;
       try {
         payload = await api.exportProject(id);
-      } catch {
-        payload = buildProjectPackage(project, nodes) as unknown as Record<string, unknown>;
+      } catch (error) {
+        // Without the tool list this would write a file that silently has no tools.
+        if (!nodesQuery.data) throw error;
+        payload = buildProjectPackage(project, nodesQuery.data) as unknown as Record<string, unknown>;
       }
       const safeName = project.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
       downloadJson(`perfect-engine-${safeName || id}.json`, payload);
-      toast.success("Project package exported (prompt + nodes + runtimes)");
+      toast.success("Project exported");
     } catch {
-      toast.error("Failed to export project");
+      toast.error("The project could not be exported. Try again.");
     } finally {
       setIsExporting(false);
     }
@@ -90,8 +186,8 @@ export default function ProjectDetail() {
           const first = result.results[0];
           toast.success(
             first
-              ? `Imported project "${first.name}" with ${first.nodes_created} nodes`
-              : `Imported ${result.projects_imported} project(s)`,
+              ? `Imported project "${first.name}" with ${first.nodes_created} tool${first.nodes_created === 1 ? "" : "s"}`
+              : `Imported ${result.projects_imported} project${result.projects_imported === 1 ? "" : "s"}`,
           );
           if (first?.project_api_id) {
             navigate(`/projects/${first.project_api_id}`);
@@ -107,7 +203,7 @@ export default function ProjectDetail() {
         );
         const importedNodes = entries[0]?.nodes || [];
         if (!importedNodes.length) {
-          toast.error("Invalid import file: need project+nodes package or nodes array");
+          toast.error("No tools found in that file. Choose a project package or a file with a list of tools.");
           return;
         }
 
@@ -125,6 +221,7 @@ export default function ProjectDetail() {
               http_config: node.http_config ?? null,
               is_root: Boolean(node.is_root),
               dependencies: node.dependencies,
+              requires_approval: node.requires_approval,
             });
             createdCount += 1;
           } catch {
@@ -133,13 +230,21 @@ export default function ProjectDetail() {
         }
 
         await queryClient.invalidateQueries({ queryKey: queryKeys.nodes(id) });
-        toast.success(
-          createdCount > 0
-            ? `Imported ${createdCount} node${createdCount === 1 ? "" : "s"}${skipped ? ` (${skipped} skipped)` : ""} into this project`
-            : "No nodes were imported",
-        );
+        if (createdCount > 0) {
+          toast.success(
+            `Imported ${createdCount} tool${createdCount === 1 ? "" : "s"} into this project${skipped ? `. ${skipped} could not be added.` : ""}`,
+          );
+        } else {
+          toast.error("No tools were imported. The server rejected every tool in that file.");
+        }
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to import package");
+        toast.error(
+          err instanceof SyntaxError
+            ? "That file is not valid JSON. Choose a file exported from Perfect Engine."
+            : err instanceof Error
+              ? err.message
+              : "The file could not be imported.",
+        );
       } finally {
         setIsImporting(false);
         event.target.value = "";
@@ -147,123 +252,188 @@ export default function ProjectDetail() {
     };
 
     reader.onerror = () => {
-      toast.error("Failed to read import file");
+      toast.error("The file could not be read. Try choosing it again.");
       setIsImporting(false);
       event.target.value = "";
     };
     reader.readAsText(file);
   };
 
+  const back = { to: "/projects", label: "Projects" };
+
   if (projectQuery.isLoading || nodesQuery.isLoading) {
-    return <PageSkeleton title="Project" description="Loading project orchestration" cards={4} />;
+    return <PageSkeleton title="Project" description="Loading project" rows={4} />;
   }
 
-  if (!project || projectQuery.error) {
+  if (!project) {
     return (
-      <PageContainer title="Project" description="Project orchestration workspace">
-        <AsyncState title="Project not found" description="This project could not be loaded or no longer exists." actionLabel="Back to Projects" onAction={() => navigate("/projects")} />
+      <PageContainer title="Project" back={back}>
+        <AsyncState
+          title="The project could not be loaded"
+          description={projectQuery.error?.message || "It may have been deleted."}
+          actionLabel="Retry"
+          onAction={() => projectQuery.refetch()}
+        />
       </PageContainer>
     );
   }
+
+  const isGraph = project.engine_mode === "graph";
+  const nodesFailed = !nodesQuery.data;
+  const runs = executionHistoryQuery.data;
+  const editToolPath = (nodeId: string) => `/projects/${id}/nodes/${nodeId}/edit`;
+
+  const pinnedProvider = getPinnedProvider(project, providers);
+  const isPinned = Boolean(project.llm_config?.provider_id?.trim());
+  const providerLabel = !isPinned
+    ? "Default providers, in order"
+    : pinnedProvider
+      ? pinnedProvider.name
+      : providersQuery.isLoading
+        ? "Loading provider..."
+        : providersQuery.isError
+          ? "Provider details could not be loaded"
+          : "The chosen provider is off or was removed, so the default is used";
+
+  const details = [
+    {
+      label: "Model",
+      value: <span className="font-mono">{getEffectiveModelName(project, providers) || "Not available"}</span>,
+    },
+    { label: "Provider", value: providerLabel },
+    { label: "Mode", value: isGraph ? "Graph: several tool calls per message" : "Classic: one tool call per message" },
+    {
+      label: "Starts first",
+      value: nodesFailed ? (
+        "Not available"
+      ) : rootNode ? (
+        <Link
+          to={editToolPath(rootNode.node_id)}
+          className="inline-flex min-h-11 items-center font-mono underline underline-offset-4 hover:no-underline lg:min-h-0"
+        >
+          {rootNode.name}
+        </Link>
+      ) : (
+        "No tool chosen"
+      ),
+    },
+    { label: "Created", value: <time title={fullTime(project.created_at)}>{timeAgo(project.created_at)}</time> },
+  ];
 
   return (
     <PageContainer
       title={project.name}
       description={project.description}
+      back={back}
       actions={
-        <div className="flex gap-2 items-center flex-wrap justify-end">
-          <Button variant="secondary" className="surface-highest font-bold uppercase tracking-tight rounded-[8px]" onClick={() => navigate(`/projects/${id}/edit`)}>
-            <Edit className="h-4 w-4 mr-2" />
-            Edit
+        <>
+          {activeTab === "overview" ? <Button onClick={() => setActiveTab("chat")}>Test in chat</Button> : null}
+          <Button asChild variant="outline">
+            <Link to={`/projects/${id}/edit`}>Edit project</Link>
           </Button>
-          <Button variant="premium" className="rounded-[8px]" onClick={() => setActiveTab("chat")}>
-            <MessageSquare className="h-4 w-4 mr-2" />
-            <span className="font-bold tracking-tight uppercase">Test Chat</span>
-          </Button>
-          <Button variant="outline" className="rounded-[8px]" onClick={handleExportProject} disabled={isExporting}>
-            <Download className="h-4 w-4 mr-2" />
+          <Button variant="outline" onClick={handleExportProject} disabled={isExporting}>
             {isExporting ? "Exporting..." : "Export"}
           </Button>
-          <Button
-            variant="outline"
-            className="rounded-[8px]"
-            onClick={handleImportButtonClick}
-            disabled={isImporting || createNode.isPending}
-            title="Merge nodes into this project, or import a full package as a new project"
-          >
-            <Upload className="h-4 w-4 mr-2" />
-            {isImporting ? "Importing..." : "Import nodes"}
+          <Button variant="outline" onClick={handleImportButtonClick} disabled={isImporting || createNode.isPending}>
+            {isImporting ? "Importing..." : "Import tools"}
           </Button>
-          <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImportFileChange} />
-        </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            aria-label="Import file"
+            className="hidden"
+            onChange={handleImportFileChange}
+          />
+        </>
       }
     >
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-8">
-        <TabsList className="grid w-full grid-cols-5 surface-low p-1 max-w-4xl rounded-[12px] ghost-border">
-          <TabsTrigger value="overview" className="rounded-[8px]">Overview</TabsTrigger>
-          <TabsTrigger value="nodes" className="rounded-[8px]">Nodes ({nodes.length})</TabsTrigger>
-          <TabsTrigger value="chat" className="rounded-[8px]">Chat</TabsTrigger>
-          <TabsTrigger value="testing" className="rounded-[8px]">Test Runs</TabsTrigger>
-          <TabsTrigger value="executions" className="rounded-[8px]">Executions</TabsTrigger>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList aria-label="Project sections">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="nodes">{nodesFailed ? "Tools" : `Tools (${nodes.length})`}</TabsTrigger>
+          <TabsTrigger value="chat">Chat</TabsTrigger>
+          <TabsTrigger value="testing">Test runs</TabsTrigger>
+          <TabsTrigger value="executions">Runs</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="overview" className="space-y-6">
-          <div className="grid gap-6 md:grid-cols-3">
-            <Card className="surface-high border-none cloud-shadow p-6 group rounded-[12px]">
-              <div className="flex items-center gap-3 mb-3"><div className="p-2 rounded-[8px] ghost-border bg-surface-highest text-primary"><Network className="h-5 w-5" /></div><h3 className="font-bold text-muted-foreground uppercase tracking-wider text-xs">Total Nodes</h3></div>
-              <p className="text-4xl font-display font-black leading-none text-foreground">{nodes.length}</p>
-            </Card>
-            <Card className="surface-high border-none cloud-shadow p-6 group rounded-[12px]">
-              <div className="flex items-center gap-3 mb-3"><div className="p-2 rounded-[8px] ghost-border bg-surface-highest text-primary"><Settings2 className="h-5 w-5" /></div><h3 className="font-bold text-muted-foreground uppercase tracking-wider text-xs">LLM Model</h3></div>
-              <p className="text-xl font-display font-bold line-clamp-1">{project.llm_config.model_name}</p>
-            </Card>
-            <Card className="surface-high border-none cloud-shadow p-6 group rounded-[12px]">
-              <div className="flex items-center gap-3 mb-3"><div className="p-2 rounded-[8px] ghost-border bg-surface-highest text-primary"><Calendar className="h-5 w-5" /></div><h3 className="font-bold text-muted-foreground uppercase tracking-wider text-xs">Created</h3></div>
-              <p className="text-sm font-sans font-semibold">{formatDistance(new Date(project.created_at), new Date(), { addSuffix: true })}</p>
-            </Card>
-          </div>
-
-          <Card className="surface-high border-none cloud-shadow p-6 rounded-[12px]">
-            <h3 className="text-lg font-display font-bold mb-4 text-foreground">System Prompt</h3>
-            <pre className="text-sm bg-surface-lowest p-5 rounded-[8px] overflow-auto whitespace-pre-wrap ghost-border font-mono leading-relaxed">{project.llm_prompt}</pre>
-          </Card>
-
-          {rootNode ? (
-            <div className="space-y-4">
-              <h3 className="text-lg font-display font-bold flex items-center gap-2"><div className="h-2 w-2 rounded-full bg-primary" />Root Node</h3>
-              <NodeCard node={rootNode} />
-            </div>
-          ) : null}
-        </TabsContent>
-
-        <TabsContent value="nodes" className="space-y-8">
-          <div className="flex justify-between items-center bg-surface-low p-4 rounded-[12px] ghost-border">
-            <p className="text-sm font-sans font-medium text-muted-foreground">Connect your API nodes to build complex bot behaviors.</p>
-            <Button asChild variant="premium" className="rounded-[8px]">
-              <Link to={`/projects/${id}/nodes/new`}><span className="font-bold tracking-tight uppercase">Add Node</span></Link>
-            </Button>
-          </div>
-
-          {nodes.length === 0 ? (
-            <AsyncState title="No nodes yet" description="Create your first API integration node and start building your bot's intelligence." actionLabel="Create Node" onAction={() => navigate(`/projects/${id}/nodes/new`)} />
-          ) : (
-            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-              {nodes.map((node) => (
-                <NodeCard key={node.node_id} node={node} onEdit={() => navigate(`/projects/${id}/nodes/${node.node_id}/edit`)} />
+        <TabsContent value="overview" className="space-y-8">
+          <Section title="Setup">
+            <dl className="divide-y rounded-lg border bg-card text-sm">
+              {details.map(({ label, value }) => (
+                <div key={label} className="grid gap-x-4 gap-y-0.5 px-4 py-2.5 sm:grid-cols-[10rem_minmax(0,1fr)]">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 break-words">{value}</dd>
+                </div>
               ))}
-            </div>
-          )}
+            </dl>
+          </Section>
+
+          <Section title="System prompt" description="Instructions the model gets with every message.">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="System prompt text"
+              className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-card p-4 font-mono text-sm leading-relaxed"
+            >
+              {project.llm_prompt || "Not available"}
+            </pre>
+          </Section>
         </TabsContent>
 
-        <TabsContent value="chat" className="space-y-6">
+        <TabsContent value="nodes">
+          <Section
+            title="Tools"
+            description="What the model can call in this project. Import tools adds tools from a JSON file. A full project package is imported as a new project instead."
+            actions={
+              <Button asChild>
+                <Link to={`/projects/${id}/nodes/new`}>New tool</Link>
+              </Button>
+            }
+          >
+            {nodesFailed ? (
+              <AsyncState
+                title="Tools could not be loaded"
+                description={nodesQuery.error?.message || "The request failed."}
+                actionLabel="Retry"
+                onAction={() => nodesQuery.refetch()}
+              />
+            ) : nodes.length === 0 ? (
+              <AsyncState
+                tone="empty"
+                title="No tools yet"
+                description="The model can only answer from its prompt until you add a tool. Use New tool to write one, or Import tools to add them from a file."
+              />
+            ) : (
+              <>
+                {!isGraph && nodes.some((node) => node.requires_approval) ? (
+                  <p className="mb-3 text-sm text-muted-foreground">
+                    This project uses classic mode, which does not pause for approval. Switch it to graph mode in Edit
+                    project if tools must wait for a person.
+                  </p>
+                ) : null}
+                <ul className="divide-y rounded-lg border bg-card">
+                  {nodes.map((node) => (
+                    <NodeCard key={node.node_id} node={node} editTo={editToolPath(node.node_id)} />
+                  ))}
+                </ul>
+              </>
+            )}
+          </Section>
+        </TabsContent>
+
+        <TabsContent value="chat">
           <ChatConversationPanel
+            projectId={id}
             messages={chatSession.messages}
             onSend={(message) => chatSession.sendMessage(message)}
             isSending={chatSession.isSending}
-            placeholder="Type your message to test the bot..."
-            emptyTitle="Ready to test?"
-            emptyDescription="Send a message below to start a conversation with your bot."
-            heightClassName="min-h-[620px]"
+            placeholder="Type a message"
+            emptyTitle="No messages yet"
+            emptyDescription="Send a message to see how this project answers and which tools it calls."
+            pendingApproval={chatSession.pendingApproval}
+            onResolveApproval={chatSession.resolveApproval}
+            isResolvingApproval={chatSession.isResolvingApproval}
           />
         </TabsContent>
 
@@ -272,45 +442,42 @@ export default function ProjectDetail() {
         </TabsContent>
 
         <TabsContent value="executions">
-          <Card className="surface-high border-none cloud-shadow p-6 rounded-[12px]">
-            <div className="flex items-center gap-3 mb-8">
-              <div className="p-2 rounded-[8px] ghost-border bg-surface-highest text-primary">
-                <Workflow className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-xl font-display font-bold">Execution History</h3>
-                <p className="text-sm font-sans text-muted-foreground">Recent node runs with latency, cache, and retry metadata.</p>
-              </div>
-            </div>
-
+          <Section
+            title="Recent runs"
+            description="The last 20 tool runs. The list refreshes every 15 seconds while this tab is open."
+          >
             {executionHistoryQuery.isLoading ? (
-              <div className="space-y-4">
-                {Array.from({ length: 4 }).map((_, index) => (
-                  <div key={index} className="h-24 rounded-[12px] bg-surface-lowest animate-pulse" />
-                ))}
-              </div>
-            ) : executionHistoryQuery.data?.length ? (
-              <div className="space-y-4">
-                {executionHistoryQuery.data.map((execution) => (
-                  <div key={execution.execution_id} className="rounded-[12px] ghost-border bg-surface-lowest p-5 transition-colors hover:bg-surface">
-                    <div className="flex items-center justify-between gap-4">
-                      <div>
-                        <p className="font-display font-bold text-base">{execution.node_name}</p>
-                        <p className="text-[11px] uppercase tracking-wider font-bold text-muted-foreground mt-1">{execution.source} • {formatDistance(new Date(execution.created_at), new Date(), { addSuffix: true })}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-sans font-bold text-foreground">{Math.round(execution.metadata.duration_ms)} ms</p>
-                        <span className="px-2 py-0.5 mt-1 rounded-[4px] bg-surface-highest text-[10px] font-bold uppercase tracking-wider text-muted-foreground inline-block">{execution.metadata.status}</span>
-                      </div>
-                    </div>
-                    <pre className="mt-4 overflow-auto rounded-[8px] bg-background p-4 text-[11px] text-muted-foreground font-mono leading-relaxed ghost-border">{JSON.stringify(execution.result, null, 2)}</pre>
-                  </div>
-                ))}
-              </div>
+              <p role="status" className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
+                Loading runs...
+              </p>
+            ) : !runs ? (
+              <AsyncState
+                title="Runs could not be loaded"
+                description={executionHistoryQuery.error?.message || "The request failed."}
+                actionLabel="Retry"
+                onAction={() => executionHistoryQuery.refetch()}
+              />
             ) : (
-              <AsyncState title="No executions yet" description="Run chat or project tests to build execution history for this project." />
+              <>
+                {executionHistoryQuery.isError ? (
+                  <p role="status" className="mb-3 text-sm">
+                    The latest refresh failed, so this list may be out of date.
+                  </p>
+                ) : null}
+                {runs.length > 0 ? (
+                  <RunsTable runs={runs} />
+                ) : (
+                  <AsyncState
+                    tone="empty"
+                    title="No runs yet"
+                    description="A run appears here each time a tool is called. Send a message that needs a tool to see one."
+                    actionLabel="Open chat"
+                    onAction={() => setActiveTab("chat")}
+                  />
+                )}
+              </>
             )}
-          </Card>
+          </Section>
         </TabsContent>
       </Tabs>
     </PageContainer>

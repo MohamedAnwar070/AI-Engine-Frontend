@@ -1,6 +1,4 @@
-import { useEffect } from "react";
-import { Toaster } from "@/components/ui/toaster";
-import { Toaster as Sonner } from "@/components/ui/sonner";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Outlet } from "react-router-dom";
@@ -30,42 +28,12 @@ const queryClient = new QueryClient({
   },
 });
 
-const THEME_STORAGE_KEY = "arffy_theme";
-const FONT_SIZE_STORAGE_KEY = "arffy_font_size";
-
 const App = () => {
-  // Apply theme and font size from localStorage on initial load
-  useEffect(() => {
-    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
-    const savedFontSize = localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "medium";
-
-    // Apply theme
-    const root = document.documentElement;
-    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-
-    if (savedTheme === "dark" || (savedTheme === "auto" && prefersDark)) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
-
-    // Apply font size
-    const sizeMap: Record<string, string> = {
-      small: "14px",
-      medium: "16px",
-      large: "18px",
-    };
-    root.style.fontSize = sizeMap[savedFontSize] || "16px";
-
-    console.log(`[Theme] Applied theme: ${savedTheme}, font size: ${savedFontSize}`);
-  }, []);
-
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <TooltipProvider>
           <Toaster />
-          <Sonner />
           <BrowserRouter>
             <MainLayout>
               <Routes>

@@ -1,19 +1,20 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { toast } from "sonner";
+
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Card } from "@/components/ui/card";
+import { Section } from "@/components/layout/Section";
+import { NodeTestDialog } from "@/components/nodes/NodeTestDialog";
+import { SchemaBuilder, type SchemaField } from "@/components/nodes/SchemaBuilder";
+import { AsyncState } from "@/components/state/AsyncState";
+import { PageSkeleton } from "@/components/state/PageSkeleton";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
-import { SchemaBuilder, SchemaField } from "@/components/nodes/SchemaBuilder";
-import { PageSkeleton } from "@/components/state/PageSkeleton";
 import { useNode, useNodeMutations } from "@/domain/nodes";
-import { toast } from "sonner";
-import { NodeTestDialog } from "@/components/nodes/NodeTestDialog";
 import type { HttpToolConfig, NodeRuntime } from "@/lib/api";
-import { Save, X, Play, Code2, Layers, Settings2, Globe } from "lucide-react";
 
 const DEFAULT_JS_CODE = `async function executeNode(inputs) {
   // Access inputs: inputs.field_name
@@ -33,6 +34,51 @@ const DEFAULT_PYTHON_CODE = `def execute_node(inputs):
     }
 `;
 
+const SELECT_CLASS =
+  "h-11 w-full rounded-md border border-input bg-card px-3 text-base hover:border-foreground/60 md:text-sm lg:h-9";
+
+type FieldName = "name" | "description" | "url" | "headers" | "body" | "code";
+
+const FIELD_IDS: Record<FieldName, string> = {
+  name: "tool-name",
+  description: "tool-description",
+  url: "tool-http-url",
+  headers: "tool-http-headers",
+  body: "tool-http-body",
+  code: "tool-code",
+};
+
+interface FieldProps {
+  id: string;
+  label: string;
+  help?: ReactNode;
+  error?: string;
+  children: (props: { id: string; "aria-invalid"?: true; "aria-describedby"?: string }) => ReactNode;
+}
+
+function Field({ id, label, help, error, children }: FieldProps) {
+  const describedBy = [help ? `${id}-help` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ");
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      {children({ id, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy || undefined })}
+      {help ? (
+        <p id={`${id}-help`} className="text-xs text-muted-foreground">
+          {help}
+        </p>
+      ) : null}
+      {error ? (
+        <p id={`${id}-error`} className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const toFields = (schema: Record<string, string>): SchemaField[] =>
+  Object.entries(schema).map(([name, type]) => ({ id: `saved-${name}`, name, type }));
+
 export default function NodeForm() {
   const { projectId, nodeId } = useParams();
   const navigate = useNavigate();
@@ -43,6 +89,7 @@ export default function NodeForm() {
     name: "",
     description: "",
     is_root: false,
+    requires_approval: false,
     dependencies: "",
     runtime: "javascript" as NodeRuntime,
     inputs: [] as SchemaField[],
@@ -55,21 +102,33 @@ export default function NodeForm() {
   });
 
   const [testDialogOpen, setTestDialogOpen] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
+
+  const update = (changes: Partial<typeof formData>, field?: FieldName) => {
+    setFormData((current) => ({ ...current, ...changes }));
+    if (field) setErrors((current) => ({ ...current, [field]: undefined }));
+  };
 
   const existingNodeQuery = useNode(nodeId);
   const existingNode = existingNodeQuery.data;
 
+  // Fill the form once per tool, from fresh data rather than a stale cache. A failed save rolls the cached tool back, and
+  // refilling from it then would throw away what the user typed.
+  const [loadedNodeId, setLoadedNodeId] = useState<string | null>(null);
+  const isFetchingNode = existingNodeQuery.isFetching;
   useEffect(() => {
-    if (existingNode) {
+    if (existingNode && !isFetchingNode && loadedNodeId !== existingNode.node_id) {
+      setLoadedNodeId(existingNode.node_id);
       const http = existingNode.http_config;
       setFormData({
         name: existingNode.name,
         description: existingNode.description,
         is_root: existingNode.is_root,
+        requires_approval: existingNode.requires_approval ?? false,
         dependencies: (existingNode.dependencies || []).join(", "),
         runtime: existingNode.runtime || "javascript",
-        inputs: Object.entries(existingNode.node_schema.inputs).map(([name, type]) => ({ name, type })),
-        outputs: Object.entries(existingNode.node_schema.outputs).map(([name, type]) => ({ name, type })),
+        inputs: toFields(existingNode.node_schema.inputs),
+        outputs: toFields(existingNode.node_schema.outputs),
         tool_code: existingNode.tool_code || (existingNode.runtime === "python" ? DEFAULT_PYTHON_CODE : DEFAULT_JS_CODE),
         http_method: http?.method || "POST",
         http_url: http?.url || "",
@@ -80,11 +139,12 @@ export default function NodeForm() {
             : "",
       });
     }
-  }, [existingNode]);
+  }, [existingNode, isFetchingNode, loadedNodeId]);
 
   const isPending = createNode.isPending || updateNode.isPending;
 
   const handleRuntimeChange = (runtime: NodeRuntime) => {
+    setErrors((current) => ({ name: current.name, description: current.description }));
     setFormData((current) => {
       let tool_code = current.tool_code;
       if (runtime === "javascript" && (!tool_code || tool_code === DEFAULT_PYTHON_CODE)) {
@@ -97,31 +157,56 @@ export default function NodeForm() {
     });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
 
+    const nextErrors: Partial<Record<FieldName, string>> = {};
+
     if (!formData.name.trim()) {
-      toast.error("Node name is required");
-      return;
+      nextErrors.name = "Enter a name.";
+    } else if (!/^[a-zA-Z0-9_]+$/.test(formData.name)) {
+      nextErrors.name = "Use only letters, numbers and underscores, with no spaces.";
     }
-
     if (!formData.description.trim()) {
-      toast.error("Description is required");
-      return;
+      nextErrors.description = "Enter a description.";
     }
 
-    if (!/^[a-zA-Z0-9_]+$/.test(formData.name)) {
-      toast.error("Node name must be alphanumeric (no spaces). Use underscores if needed.");
-      return;
-    }
-
+    let http_config: HttpToolConfig | null = null;
     if (formData.runtime === "http") {
       if (!formData.http_url.trim()) {
-        toast.error("HTTP URL is required for http runtime");
-        return;
+        nextErrors.url = "Enter the URL to call.";
       }
+      let headers: Record<string, string> = {};
+      try {
+        headers = formData.http_headers.trim() ? JSON.parse(formData.http_headers) : {};
+        if (typeof headers !== "object" || headers === null || Array.isArray(headers)) {
+          nextErrors.headers = 'Headers must be a JSON object, for example {"Accept": "application/json"}.';
+        }
+      } catch {
+        nextErrors.headers = "Headers are not valid JSON. Check for missing quotes or commas.";
+      }
+      let body_template: unknown = undefined;
+      if (formData.http_body.trim()) {
+        try {
+          body_template = JSON.parse(formData.http_body);
+        } catch {
+          nextErrors.body = "Body is not valid JSON. Check for missing quotes or commas.";
+        }
+      }
+      http_config = {
+        method: formData.http_method,
+        url: formData.http_url.trim(),
+        headers,
+        body_template,
+      };
     } else if (!formData.tool_code.trim()) {
-      toast.error("Tool code is required");
+      nextErrors.code = "Enter the code this tool runs.";
+    }
+
+    setErrors(nextErrors);
+    const firstInvalid = (Object.keys(FIELD_IDS) as FieldName[]).find((field) => nextErrors[field]);
+    if (firstInvalid) {
+      document.getElementById(FIELD_IDS[firstInvalid])?.focus();
       return;
     }
 
@@ -135,37 +220,12 @@ export default function NodeForm() {
       return schema;
     };
 
-    let http_config: HttpToolConfig | null = null;
-    if (formData.runtime === "http") {
-      let headers: Record<string, string> = {};
-      try {
-        headers = formData.http_headers.trim() ? JSON.parse(formData.http_headers) : {};
-      } catch {
-        toast.error("HTTP headers must be valid JSON");
-        return;
-      }
-      let body_template: unknown = undefined;
-      if (formData.http_body.trim()) {
-        try {
-          body_template = JSON.parse(formData.http_body);
-        } catch {
-          toast.error("HTTP body template must be valid JSON");
-          return;
-        }
-      }
-      http_config = {
-        method: formData.http_method,
-        url: formData.http_url.trim(),
-        headers,
-        body_template,
-      };
-    }
-
     const nodeData = {
       project_api_id: projectId!,
       name: formData.name,
       description: formData.description,
       is_root: formData.is_root,
+      requires_approval: formData.requires_approval,
       dependencies: formData.dependencies
         .split(",")
         .map((value) => value.trim())
@@ -184,270 +244,294 @@ export default function NodeForm() {
       : createNode.mutateAsync(nodeData);
     request
       .then(() => {
-        toast.success(isEdit ? "Node updated successfully" : "Node created successfully");
+        toast.success(isEdit ? "Changes saved" : "Tool created");
         navigate(`/projects/${projectId}`);
       })
       .catch((error: Error) => {
-        toast.error(error?.message || "Failed to save node");
+        toast.error(error?.message || "The tool could not be saved. Try again.");
       });
   };
 
-  if (isEdit && existingNodeQuery.isLoading) {
-    return <PageSkeleton title="Edit Node" description="Loading node configuration" cards={3} />;
+  const back = { to: `/projects/${projectId}`, label: "Back to project" };
+
+  if (isEdit && (existingNodeQuery.isLoading || (existingNode && loadedNodeId !== existingNode.node_id))) {
+    return <PageSkeleton title="Edit tool" description="Loading tool" rows={3} />;
   }
 
+  if (isEdit && !existingNode) {
+    return (
+      <PageContainer title="Edit tool" back={back}>
+        <AsyncState
+          title="The tool could not be loaded"
+          description={existingNodeQuery.error?.message || "It may have been removed."}
+          actionLabel="Retry"
+          onAction={() => existingNodeQuery.refetch()}
+        />
+      </PageContainer>
+    );
+  }
+
+  const isPython = formData.runtime === "python";
+
   return (
-    <PageContainer
-      title={isEdit ? "Configure Operation Node" : "Initialize Semantic Node"}
-      description={
-        isEdit
-          ? `Modifying operational logic for ${formData.name}`
-          : "Define a new execution unit within the orchestration workspace."
-      }
-    >
-      <form onSubmit={handleSubmit} className="max-w-6xl space-y-8 pb-20">
-        <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary">
-              <Settings2 className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-xl font-display font-bold">Node Metadata</h2>
-              <p className="text-sm font-sans text-muted-foreground">
-                Functional naming, runtime, and structural positioning.
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-6">
-            <div className="grid gap-6 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="name" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">
-                  Symbolic Identifier
-                </Label>
-                <Input
-                  id="name"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="e.g. SearchJobs_Primary"
-                  className="bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-mono text-sm"
-                  required
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="runtime" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">
-                  Runtime
-                </Label>
-                <select
-                  id="runtime"
-                  value={formData.runtime}
-                  onChange={(e) => handleRuntimeChange(e.target.value as NodeRuntime)}
-                  className="w-full h-12 rounded-[8px] bg-surface-lowest ghost-border border-transparent px-3 font-sans text-sm"
-                >
-                  <option value="javascript">JavaScript (Node) — warm, default</option>
-                  <option value="python">Python — lazy pool (scale to zero)</option>
-                  <option value="http">HTTP — call Java / any external API</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="dependencies" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">
-                Upstream Dependencies
-              </Label>
+    <PageContainer title={existingNode ? `Edit ${existingNode.name}` : "New tool"} back={back}>
+      <form onSubmit={handleSubmit} noValidate className="max-w-3xl space-y-8">
+        <div className="space-y-5">
+          <Field
+            id={FIELD_IDS.name}
+            label="Name"
+            help="Letters, numbers and underscores. The model sees this name."
+            error={errors.name}
+          >
+            {(props) => (
               <Input
-                id="dependencies"
-                value={formData.dependencies}
-                onChange={(e) => setFormData({ ...formData, dependencies: e.target.value })}
-                placeholder="Comma-separated node names"
-                className="bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-sans"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="description" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">
-                Operational Description
-              </Label>
-              <Textarea
-                id="description"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Explain the logic intended for this semantic unit..."
-                rows={3}
-                className="bg-surface-lowest ghost-border border-transparent rounded-[8px] font-sans resize-none leading-relaxed"
+                {...props}
+                value={formData.name}
+                onChange={(e) => update({ name: e.target.value }, "name")}
+                placeholder="search_jobs"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
                 required
               />
-            </div>
+            )}
+          </Field>
 
-            <div className="flex items-center p-4 rounded-[8px] bg-surface-lowest ghost-border border-transparent">
+          <Field
+            id={FIELD_IDS.description}
+            label="Description"
+            help="Say what the tool does and when to use it. It helps the model pick the right tool."
+            error={errors.description}
+          >
+            {(props) => (
+              <Textarea
+                {...props}
+                value={formData.description}
+                onChange={(e) => update({ description: e.target.value }, "description")}
+                rows={3}
+                required
+              />
+            )}
+          </Field>
+
+          <Field id="tool-runtime" label="Where it runs">
+            {(props) => (
+              <select
+                {...props}
+                value={formData.runtime}
+                onChange={(e) => handleRuntimeChange(e.target.value as NodeRuntime)}
+                className={SELECT_CLASS}
+              >
+                <option value="javascript">JavaScript</option>
+                <option value="python">Python</option>
+                <option value="http">HTTP (calls an external API)</option>
+              </select>
+            )}
+          </Field>
+        </div>
+
+        <Section title="Inputs" description="Values the tool needs before it can run.">
+          <SchemaBuilder kind="input" fields={formData.inputs} onChange={(inputs) => update({ inputs })} />
+        </Section>
+
+        <Section title="Outputs" description="Values the tool returns.">
+          <SchemaBuilder kind="output" fields={formData.outputs} onChange={(outputs) => update({ outputs })} />
+        </Section>
+
+        {formData.runtime === "http" ? (
+          <Section
+            title="HTTP request"
+            description={
+              <>
+                Put an input into the URL, headers or body with <code className="font-mono">{"{{input_name}}"}</code>.
+              </>
+            }
+          >
+            <div className="space-y-5">
+              <div className="grid gap-5 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                <Field id="tool-http-method" label="Method">
+                  {(props) => (
+                    <select
+                      {...props}
+                      value={formData.http_method}
+                      onChange={(e) => update({ http_method: e.target.value as HttpToolConfig["method"] })}
+                      className={SELECT_CLASS}
+                    >
+                      {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map((method) => (
+                        <option key={method} value={method}>
+                          {method}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </Field>
+                <Field id={FIELD_IDS.url} label="URL" error={errors.url}>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      value={formData.http_url}
+                      onChange={(e) => update({ http_url: e.target.value }, "url")}
+                      placeholder="https://api.example.com/jobs/{{order_id}}"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                      required
+                    />
+                  )}
+                </Field>
+              </div>
+              <Field id={FIELD_IDS.headers} label="Headers (JSON)" error={errors.headers}>
+                {(props) => (
+                  <Textarea
+                    {...props}
+                    value={formData.http_headers}
+                    onChange={(e) => update({ http_headers: e.target.value }, "headers")}
+                    rows={5}
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                )}
+              </Field>
+              <Field
+                id={FIELD_IDS.body}
+                label="Body (JSON, optional)"
+                help="Leave empty to send the tool's inputs. GET, HEAD and DELETE send these values in the URL instead."
+                error={errors.body}
+              >
+                {(props) => (
+                  <Textarea
+                    {...props}
+                    value={formData.http_body}
+                    onChange={(e) => update({ http_body: e.target.value }, "body")}
+                    placeholder='{"query": "{{query}}"}'
+                    rows={7}
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                )}
+              </Field>
+            </div>
+          </Section>
+        ) : (
+          <Section
+            title="Code"
+            actions={
+              existingNode ? (
+                <Button type="button" variant="outline" onClick={() => setTestDialogOpen(true)}>
+                  Test tool
+                </Button>
+              ) : (
+                <p className="text-sm text-muted-foreground">You can test the tool after you create it.</p>
+              )
+            }
+          >
+            <Field
+              id={FIELD_IDS.code}
+              label={isPython ? "Python code" : "JavaScript code"}
+              help={
+                isPython
+                  ? "Define execute_node(inputs) and return the result. Only allowed standard library modules can be imported."
+                  : "Define executeNode(inputs) and return the result. fetch is available, and require() accepts allowed modules only."
+              }
+              error={errors.code}
+            >
+              {(props) => (
+                <Textarea
+                  {...props}
+                  value={formData.tool_code}
+                  onChange={(e) => update({ tool_code: e.target.value }, "code")}
+                  rows={22}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  className="font-mono leading-relaxed"
+                  required
+                />
+              )}
+            </Field>
+          </Section>
+        )}
+
+        <Section title="Options">
+          <div className="space-y-5">
+            <div className="flex items-start gap-3">
               <Checkbox
                 id="is_root"
                 checked={formData.is_root}
-                onCheckedChange={(checked) => setFormData({ ...formData, is_root: checked as boolean })}
-                className="data-[state=checked]:bg-primary data-[state=checked]:text-black border-white/20"
+                onCheckedChange={(checked) => update({ is_root: checked === true })}
+                aria-describedby="is_root_help"
+                className="mt-3.5 lg:mt-0.5"
               />
-              <Label htmlFor="is_root" className="ml-3 cursor-pointer font-bold font-sans text-sm tracking-tight">
-                INITIAL ENTRY POINT (ROOT)
-              </Label>
-            </div>
-          </div>
-        </Card>
-
-        <div className="grid md:grid-cols-2 gap-8">
-          <div className="surface-high p-8 rounded-[12px] cloud-shadow relative overflow-hidden">
-            <div className="flex items-center gap-3 mb-6 relative z-10">
-              <Layers className="h-5 w-5 text-primary" />
-              <h2 className="text-lg font-display font-bold">Input Schema</h2>
-            </div>
-            <SchemaBuilder fields={formData.inputs} onChange={(inputs) => setFormData({ ...formData, inputs })} />
-          </div>
-          <div className="surface-high p-8 rounded-[12px] cloud-shadow relative overflow-hidden">
-            <div className="flex items-center gap-3 mb-6 relative z-10">
-              <Layers className="h-5 w-5 text-secondary" />
-              <h2 className="text-lg font-display font-bold">Output Schema</h2>
-            </div>
-            <SchemaBuilder fields={formData.outputs} onChange={(outputs) => setFormData({ ...formData, outputs })} />
-          </div>
-        </div>
-
-        {formData.runtime === "http" ? (
-          <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-            <div className="flex items-center gap-3 mb-8">
-              <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary">
-                <Globe className="h-5 w-5" />
-              </div>
               <div>
-                <h2 className="text-xl font-display font-bold">HTTP Tool</h2>
-                <p className="text-sm font-sans text-muted-foreground">
-                  Call Java services, APIs, or any polyglot backend. Use {"{{field}}"} templates from inputs.
+                <Label htmlFor="is_root" className="flex min-h-11 items-center leading-normal lg:min-h-0">
+                  Starts first
+                </Label>
+                <p id="is_root_help" className="text-xs text-muted-foreground">
+                  The tool to fall back on when a message does not clearly match another one. A project has one, so
+                  this replaces the current one.
                 </p>
               </div>
             </div>
-            <div className="grid gap-6 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label className="font-bold text-xs uppercase tracking-wider text-muted-foreground">Method</Label>
-                <select
-                  value={formData.http_method}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      http_method: e.target.value as HttpToolConfig["method"],
-                    })
-                  }
-                  className="w-full h-12 rounded-[8px] bg-surface-lowest ghost-border border-transparent px-3"
-                >
-                  {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map((method) => (
-                    <option key={method} value={method}>
-                      {method}
-                    </option>
-                  ))}
-                </select>
+
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="requires_approval"
+                checked={formData.requires_approval}
+                onCheckedChange={(checked) => update({ requires_approval: checked === true })}
+                aria-describedby="requires_approval_help"
+                className="mt-3.5 lg:mt-0.5"
+              />
+              <div>
+                <Label htmlFor="requires_approval" className="flex min-h-11 items-center leading-normal lg:min-h-0">
+                  Needs approval
+                </Label>
+                <p id="requires_approval_help" className="text-xs text-muted-foreground">
+                  In graph mode, a chat pauses before this tool runs until a person approves or rejects it. Classic mode
+                  does not pause.
+                </p>
               </div>
-              <div className="space-y-2">
-                <Label className="font-bold text-xs uppercase tracking-wider text-muted-foreground">URL</Label>
+            </div>
+
+            <Field
+              id="dependencies"
+              label="Dependencies (optional)"
+              help="Names of the tools this one relies on, separated by commas. Used in the project graph and checks."
+            >
+              {(props) => (
                 <Input
-                  value={formData.http_url}
-                  onChange={(e) => setFormData({ ...formData, http_url: e.target.value })}
-                  placeholder="https://api.example.com/jobs?q={{query}}"
-                  className="bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-mono text-sm"
+                  {...props}
+                  value={formData.dependencies}
+                  onChange={(e) => update({ dependencies: e.target.value })}
+                  placeholder="find_doctor, check_slots"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="font-mono"
                 />
-              </div>
-            </div>
-            <div className="mt-6 space-y-2">
-              <Label className="font-bold text-xs uppercase tracking-wider text-muted-foreground">Headers (JSON)</Label>
-              <Textarea
-                value={formData.http_headers}
-                onChange={(e) => setFormData({ ...formData, http_headers: e.target.value })}
-                className="font-mono text-[13px] min-h-[120px] bg-black/40 border-none rounded-[8px] p-4"
-              />
-            </div>
-            <div className="mt-6 space-y-2">
-              <Label className="font-bold text-xs uppercase tracking-wider text-muted-foreground">
-                Body template (JSON, optional — defaults to inputs)
-              </Label>
-              <Textarea
-                value={formData.http_body}
-                onChange={(e) => setFormData({ ...formData, http_body: e.target.value })}
-                placeholder='{"query": "{{query}}"}'
-                className="font-mono text-[13px] min-h-[160px] bg-black/40 border-none rounded-[8px] p-4"
-              />
-            </div>
-          </Card>
-        ) : (
-          <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-            <div className="flex items-center justify-between mb-8">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary">
-                  <Code2 className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-display font-bold">Logic Engine</h2>
-                  <p className="text-sm font-sans text-muted-foreground">
-                    {formData.runtime === "python"
-                      ? "Define execute_node(inputs) — lazy Python pool."
-                      : "Define executeNode(inputs) — warm Node pool."}
-                  </p>
-                </div>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setTestDialogOpen(true)}
-                className="rounded-[8px] ghost-border h-10 font-bold px-4 hover:bg-primary hover:text-black transition-all"
-              >
-                <Play className="h-3 w-3 mr-2" />
-                DEBUG EXECUTION
-              </Button>
-            </div>
+              )}
+            </Field>
+          </div>
+        </Section>
 
-            <Textarea
-              value={formData.tool_code}
-              onChange={(e) => setFormData({ ...formData, tool_code: e.target.value })}
-              className="font-mono text-[13px] min-h-[500px] bg-black/40 border-none ghost-border rounded-[8px] p-6 focus:ring-1 focus:ring-primary/50 transition-all text-emerald-400/90 leading-relaxed custom-scrollbar"
-              required
-            />
-            <div className="mt-4 flex items-center gap-4 text-[10px] font-bold text-muted-foreground uppercase tracking-widest px-1">
-              <span>
-                {formData.runtime === "python"
-                  ? "Sandbox: allowlisted stdlib imports only"
-                  : "Sandbox: fetch + allowlisted require modules"}
-              </span>
-              <span className="ml-auto">Runtime: {formData.runtime}</span>
-            </div>
-          </Card>
-        )}
-
-        <div className="flex flex-col sm:flex-row gap-4 pt-4">
-          <Button
-            type="submit"
-            disabled={isPending}
-            variant="premium"
-            className="flex-1 h-14 rounded-[10px] font-bold uppercase tracking-tight text-base shadow-lg"
-          >
-            <Save className="h-5 w-5 mr-3" />
-            {isPending ? "Executing Update..." : isEdit ? "Deploy Node Logic" : "Initialize Semantic Node"}
+        <div className="flex flex-col gap-2 border-t pt-6 sm:flex-row">
+          <Button type="submit" disabled={isPending}>
+            {isPending ? (isEdit ? "Saving..." : "Creating...") : isEdit ? "Save changes" : "Create tool"}
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => navigate(`/projects/${projectId}`)}
-            className="sm:w-48 h-14 rounded-[10px] font-bold uppercase tracking-tight text-sm bg-surface-high hover:bg-surface-highest text-foreground border-none"
-          >
-            <X className="h-4 w-4 mr-2" />
-            Abort
+          <Button type="button" variant="outline" onClick={() => navigate(`/projects/${projectId}`)}>
+            Cancel
           </Button>
         </div>
       </form>
 
-      <NodeTestDialog
-        isOpen={testDialogOpen}
-        onClose={() => setTestDialogOpen(false)}
-        schema={formData.inputs}
-        toolCode={formData.tool_code}
-        projectId={projectId!}
-        nodeName={formData.name}
-      />
+      {existingNode ? (
+        <NodeTestDialog
+          isOpen={testDialogOpen}
+          onClose={() => setTestDialogOpen(false)}
+          schema={formData.inputs}
+          toolCode={formData.tool_code}
+          projectId={projectId!}
+          nodeName={existingNode.name}
+        />
+      ) : null}
     </PageContainer>
   );
 }

@@ -1,29 +1,25 @@
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Card } from "@/components/ui/card";
 
 interface PageSkeletonProps {
-  title?: string;
+  title: string;
+  /** What is loading, in plain words, e.g. "Loading projects". */
   description?: string;
-  cards?: number;
+  rows?: number;
 }
 
-export function PageSkeleton({ title = "Loading", description = "Fetching data", cards = 3 }: PageSkeletonProps) {
+export function PageSkeleton({ title, description = "Loading", rows = 4 }: PageSkeletonProps) {
   return (
-    <PageContainer title={title} description={description}>
-      <div className="space-y-8">
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: cards }).map((_, index) => (
-            <Card key={index} className="surface-high border-none cloud-shadow p-6 rounded-[12px] space-y-5 animate-pulse">
-              <div className="h-12 w-12 rounded-[8px] bg-surface-highest" />
-              <div className="h-6 w-2/3 bg-surface-highest rounded-[4px]" />
-              <div className="space-y-3">
-                <div className="h-4 w-full bg-surface-highest rounded-[4px]" />
-                <div className="h-4 w-5/6 bg-surface-highest rounded-[4px]" />
-              </div>
-              <div className="h-10 w-full bg-surface-highest rounded-[8px] mt-2" />
-            </Card>
-          ))}
-        </div>
+    <PageContainer title={title}>
+      <p role="status" className="mb-3 text-sm text-muted-foreground">
+        {description}...
+      </p>
+      <div aria-hidden="true" className="divide-y rounded-lg border bg-card">
+        {Array.from({ length: rows }).map((_, index) => (
+          <div key={index} className="space-y-2 p-4">
+            <div className="h-4 w-1/3 rounded-sm bg-muted" />
+            <div className="h-3 w-2/3 rounded-sm bg-muted" />
+          </div>
+        ))}
       </div>
     </PageContainer>
   );

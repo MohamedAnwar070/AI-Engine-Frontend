@@ -1,7 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, type Project, type ProjectPayload } from "@/lib/api";
+import { api, type LLMProvider, type Project, type ProjectPayload } from "@/lib/api";
 import { queryKeys } from "@/domain/queryKeys";
+
+type ProviderSummary = Pick<LLMProvider, "provider_id" | "name" | "model" | "is_active" | "is_default">;
+
+/** The provider this project is pinned to. An inactive one is skipped by the backend, so it does not count. */
+export function getPinnedProvider(project: Pick<Project, "llm_config">, providers?: ProviderSummary[]) {
+  const pinnedId = project.llm_config?.provider_id?.trim();
+  if (!pinnedId || !providers) return undefined;
+  return providers.find((p) => p.provider_id === pinnedId && p.is_active);
+}
+
+/**
+ * The model a chat in this project will try first, matching the backend's
+ * resolve_providers_for_project: the pinned provider, else the default one.
+ * The stored model_name is only used when no provider is connected.
+ */
+export function getEffectiveModelName(project: Pick<Project, "llm_config">, providers?: ProviderSummary[]): string {
+  const provider = getPinnedProvider(project, providers) ?? providers?.find((p) => p.is_default && p.is_active);
+  return provider?.model || project.llm_config?.model_name || "";
+}
+
+export function getEffectiveProviderLabel(project: Pick<Project, "llm_config">, providers?: ProviderSummary[]): string {
+  const pinned = getPinnedProvider(project, providers);
+  if (pinned) return `Pinned to ${pinned.name}`;
+  if (project.llm_config?.provider_id) return "Pinned provider is off or removed, using the default";
+  return "Default provider";
+}
 
 export function useProjects() {
   return useQuery({
@@ -26,6 +52,9 @@ export function useProjectMutations() {
     onSuccess: (createdProject) => {
       queryClient.setQueryData<Project[]>(queryKeys.projects, (current = []) => [createdProject, ...current]);
       queryClient.setQueryData(queryKeys.project(createdProject.project_api_id), createdProject);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects });
     },
   });
 
@@ -70,6 +99,15 @@ export function useProjectMutations() {
       queryClient.setQueryData<Project[]>(queryKeys.projects, (current = []) =>
         current.map((item) => (item.project_api_id === project.project_api_id ? project : item)),
       );
+    },
+    onSettled: (_data, _error, variables) => {
+      // Server is the source of truth (it syncs model_name from provider).
+      // Force a refetch so list badges + detail LLM MODEL card converge
+      // even if the optimistic payload diverged.
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects });
+      if (variables?.projectId) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.project(variables.projectId) });
+      }
     },
   });
 

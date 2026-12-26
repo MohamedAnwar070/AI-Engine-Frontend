@@ -1,61 +1,36 @@
-import {
-    LayoutDashboard,
-    Boxes,
-    PlusCircle,
-    Settings,
-    BookOpen,
-    Activity,
-    Cpu,
-    LucideIcon
-} from "lucide-react";
+import { Activity, BookOpen, FolderKanban, Home, type LucideIcon, Plug, Settings } from "lucide-react";
 
 export interface NavItem {
-    title: string;
-    href: string;
-    icon: LucideIcon;
-    variant?: "default" | "ghost";
-    /** Permissions required to see this item. Empty or missing means visible to any signed-in user. */
-    permissions?: string[];
+  title: string;
+  href: string;
+  icon: LucideIcon;
+  /** Permissions required to see this item. Empty or missing means visible to any signed-in user. */
+  permissions?: string[];
 }
 
-export const navigationConfig: NavItem[] = [
-    {
-        title: "Dashboard",
-        href: "/",
-        icon: LayoutDashboard
-    },
-    {
-        title: "Projects",
-        href: "/projects",
-        icon: Boxes,
-        permissions: ["projects:read"]
-    },
-    {
-        title: "Create Project",
-        href: "/projects/new",
-        icon: PlusCircle,
-        permissions: ["projects:write"]
-    },
-    {
-        title: "Documentation",
-        href: "/docs",
-        icon: BookOpen
-    },
-    {
-        title: "Model Settings",
-        href: "/llm-providers",
-        icon: Cpu,
-        permissions: ["providers:read"]
-    },
-    {
-        title: "Operations",
-        href: "/operations",
-        icon: Activity,
-        permissions: ["monitoring:read"]
-    },
-    {
-        title: "Settings",
-        href: "/settings",
-        icon: Settings
-    },
+export interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+export const navigationGroups: NavGroup[] = [
+  {
+    label: "Build",
+    items: [
+      { title: "Home", href: "/", icon: Home },
+      { title: "Projects", href: "/projects", icon: FolderKanban, permissions: ["projects:read"] },
+      { title: "LLM providers", href: "/llm-providers", icon: Plug, permissions: ["providers:read"] },
+    ],
+  },
+  {
+    label: "Run",
+    items: [{ title: "Operations", href: "/operations", icon: Activity, permissions: ["monitoring:read"] }],
+  },
+  {
+    label: "Setup",
+    items: [
+      { title: "Guide", href: "/docs", icon: BookOpen },
+      { title: "Settings", href: "/settings", icon: Settings },
+    ],
+  },
 ];

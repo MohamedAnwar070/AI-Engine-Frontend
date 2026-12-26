@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
-import { Bot, Cpu, MessageSquare } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle } from "lucide-react";
+import { toast } from "sonner";
 
-import { Card } from "@/components/ui/card";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { ChatMessage } from "@/components/chat/ChatMessage";
-import type { ConversationMessage } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { useExecutionHistory, useProjectNodes } from "@/domain/nodes";
+import type { ConversationMessage, PendingApproval } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 interface ChatConversationPanelProps {
   messages: ConversationMessage[];
@@ -16,67 +18,205 @@ interface ChatConversationPanelProps {
   emptyDescription?: string;
   disabled?: boolean;
   heightClassName?: string;
+  /** Pass this to show each tool's input and runtime. Without it the input reads "Not available". */
+  projectId?: string;
+  /** Graph mode: tool call(s) waiting for an operator decision. */
+  pendingApproval?: PendingApproval | null;
+  onResolveApproval?: (decision: { approved: boolean; reason?: string }) => Promise<unknown>;
+  isResolvingApproval?: boolean;
+}
+
+const reasonOf = (error: unknown) => (error instanceof Error && error.message ? error.message : "Try again.");
+
+/** "doctor_id" and "doctorId" both become "Doctor id". */
+function toLabel(key: string) {
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+
+function ArgumentValue({ value }: { value: unknown }) {
+  if (value === null || value === undefined) return <span className="text-muted-foreground">Not set</span>;
+  if (value === "") return <span className="text-muted-foreground">Empty text</span>;
+  return <>{typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</>;
+}
+
+function ApprovalCard({
+  approval,
+  isResolving,
+  onDecide,
+}: {
+  approval: PendingApproval;
+  isResolving?: boolean;
+  onDecide: (approved: boolean) => void;
+}) {
+  const [choice, setChoice] = useState<"approve" | "reject" | null>(null);
+  const calls = approval.tool_calls ?? [];
+  const decide = (approved: boolean) => {
+    setChoice(approved ? "approve" : "reject");
+    onDecide(approved);
+  };
+
+  return (
+    <div
+      role="alert"
+      className="mx-3 mb-3 flex max-h-[60%] min-h-0 shrink-0 flex-col rounded-md border border-warning bg-warning-surface sm:mx-4"
+    >
+      <div className="shrink-0 px-4 pt-3">
+        <p className="flex items-center gap-2 font-semibold text-warning">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {calls.length > 1 ? `Approve these ${calls.length} tools?` : "Approve this tool?"}
+        </p>
+        <p className="mt-0.5 text-sm">
+          {approval.agent && approval.agent !== "agent" ? `The agent ${approval.agent}` : "The assistant"} wants to run{" "}
+          {calls.length > 1 ? "them with these values. One decision covers all of them." : "it with these values."}
+        </p>
+      </div>
+      <ul tabIndex={0} aria-label="Tools waiting for approval" className="min-h-0 divide-y overflow-y-auto px-4 py-1">
+        {calls.map((call) => {
+          const args = Object.entries(call.args ?? {});
+          return (
+            <li key={call.id} className="py-2">
+              <p className="break-all font-mono text-sm font-semibold">{call.name}</p>
+              {args.length === 0 ? (
+                <p className="mt-1 text-sm">No input values</p>
+              ) : (
+                <dl className="mt-1 space-y-1 text-sm">
+                  {args.map(([key, value]) => (
+                    <div key={key} className="sm:grid sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-x-4">
+                      <dt title={key} className="break-words text-muted-foreground">
+                        {toLabel(key)}
+                      </dt>
+                      <dd className="min-w-0 whitespace-pre-wrap break-words font-medium">
+                        <ArgumentValue value={value} />
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex shrink-0 flex-wrap gap-2 px-4 pb-3 pt-2">
+        <Button type="button" disabled={isResolving} onClick={() => decide(true)}>
+          {isResolving && choice === "approve" ? "Running" : "Approve and run"}
+        </Button>
+        <Button type="button" variant="outline" disabled={isResolving} onClick={() => decide(false)}>
+          {isResolving && choice === "reject" ? "Rejecting" : "Reject"}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export function ChatConversationPanel({
   messages,
   onSend,
   isSending,
-  placeholder = "Type your message...",
-  emptyTitle = "Ready to test?",
-  emptyDescription = "Send a message below to start a conversation with your bot.",
+  placeholder = "Ask something your project should handle",
+  emptyTitle = "No messages yet",
+  emptyDescription = "Send a message to see how the project replies and which tools it runs.",
   disabled,
-  heightClassName = "min-h-[600px]",
+  heightClassName = "h-[70dvh] min-h-[18rem]",
+  projectId,
+  pendingApproval,
+  onResolveApproval,
+  isResolvingApproval,
 }: ChatConversationPanelProps) {
-  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const [sent, setSent] = useState<{ text: string; at: string } | null>(null);
+
+  const hasToolRun = messages.some((message) => message.execution_metadata);
+  const historyQuery = useExecutionHistory(projectId, 50, { enabled: hasToolRun });
+  const nodesQuery = useProjectNodes(projectId);
+  const inputNote = historyQuery.isFetching ? "Loading" : historyQuery.isError ? "Could not load the input" : "Not available";
+
+  // The first message of a conversation is not in the history until the reply arrives.
+  const last = messages[messages.length - 1];
+  const unsaved = isSending && sent && !(last?.role === "user" && last.content === sent.text) ? sent : null;
+
+  const send = async (message: string) => {
+    setSent({ text: message, at: new Date().toISOString() });
+    try {
+      await onSend(message);
+    } catch (error) {
+      toast.error(`No reply received. ${reasonOf(error)}`);
+      throw error;
+    } finally {
+      setSent(null);
+    }
+  };
+
+  const resolve = async (approved: boolean) => {
+    try {
+      await onResolveApproval?.({ approved });
+      // The buttons are gone now, so keep keyboard focus in the conversation.
+      logRef.current?.focus();
+    } catch (error) {
+      toast.error(`Could not finish the ${approved ? "approval" : "rejection"}. ${reasonOf(error)}`);
+    }
+  };
 
   useEffect(() => {
-    if (!scrollAreaRef.current) return;
-    const viewport = scrollAreaRef.current.querySelector('[data-radix-scroll-area-viewport]');
-    if (viewport) {
-      viewport.scrollTop = viewport.scrollHeight;
-    }
-  }, [messages, isSending]);
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [messages, isSending, pendingApproval]);
 
   return (
-    <Card className={`glass-enhanced p-6 flex flex-col shadow-glow-sm ${heightClassName}`}>
-      <ScrollArea ref={scrollAreaRef} className="flex-1 overflow-y-auto mb-6 pr-2">
-        <div className="space-y-4">
-          {messages.length === 0 ? (
-            <div className="text-center py-24 text-muted-foreground flex flex-col items-center">
-              <div className="h-20 w-20 bg-primary/5 rounded-full flex items-center justify-center mb-6 border border-primary/10 animate-pulse-glow">
-                <MessageSquare className="h-10 w-10 text-primary/40" />
-              </div>
-              <h3 className="text-xl font-bold text-primary/50 mb-2">{emptyTitle}</h3>
-              <p className="max-w-xs mx-auto">{emptyDescription}</p>
-            </div>
-          ) : (
-            messages.map((message, index) => <ChatMessage key={`${message.timestamp}-${index}`} {...message} />)
-          )}
+    <section
+      aria-label="Chat"
+      className={cn("flex max-h-[calc(100dvh-4.5rem)] min-w-0 flex-col rounded-lg border bg-card", heightClassName)}
+    >
+      <div
+        ref={logRef}
+        role="log"
+        aria-live="polite"
+        aria-label="Conversation"
+        tabIndex={0}
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto rounded-t-lg p-3 focus-visible:-outline-offset-2 sm:p-4"
+      >
+        {messages.length === 0 && !unsaved ? (
+          <div>
+            <p className="font-medium">{emptyTitle}</p>
+            <p className="mt-1 max-w-prose text-sm text-muted-foreground">{emptyDescription}</p>
+          </div>
+        ) : null}
+        {messages.map((message, index) => (
+          <ChatMessage
+            key={`${message.timestamp}-${index}`}
+            {...message}
+            toolInput={
+              historyQuery.data?.find((run) => run.execution_id === message.execution_metadata?.execution_id)?.input_data
+            }
+            toolInputNote={inputNote}
+            toolRuntime={
+              message.node_executed
+                ? nodesQuery.data?.find((node) => node.name === message.node_executed)?.runtime
+                : undefined
+            }
+          />
+        ))}
+        {unsaved ? <ChatMessage role="user" content={unsaved.text} timestamp={unsaved.at} /> : null}
+      </div>
 
-          {isSending ? (
-            <div className="flex items-center gap-3 p-4 rounded-2xl glass-enhanced max-w-[80%]">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/20 text-primary animate-pulse">
-                <Cpu className="h-4 w-4" />
-              </div>
-              <div className="flex gap-1.5">
-                <div className="h-1.5 w-1.5 rounded-full bg-primary/40 animate-bounce [animation-delay:-0.3s]" />
-                <div className="h-1.5 w-1.5 rounded-full bg-primary/40 animate-bounce [animation-delay:-0.15s]" />
-                <div className="h-1.5 w-1.5 rounded-full bg-primary/40 animate-bounce" />
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </ScrollArea>
+      <p role="status" className="shrink-0 px-3 text-sm text-muted-foreground sm:px-4">
+        {isSending ? <span className="block pb-3">Waiting for a reply</span> : null}
+      </p>
+
+      {pendingApproval ? (
+        <ApprovalCard approval={pendingApproval} isResolving={isResolvingApproval} onDecide={resolve} />
+      ) : null}
 
       {disabled ? (
-        <div className="rounded-xl border border-white/10 bg-black/20 px-4 py-6 text-center text-sm text-muted-foreground">
-          <Bot className="mx-auto mb-2 h-5 w-5 text-primary/60" />
-          Select a project to activate chat orchestration.
-        </div>
+        <p className="shrink-0 border-t p-4 text-sm text-muted-foreground">Choose a project to start chatting.</p>
       ) : (
-        <ChatInput onSend={onSend} isLoading={isSending} placeholder={placeholder} />
+        <ChatInput
+          onSend={send}
+          isLoading={isSending}
+          blockedReason={pendingApproval ? "Approve or reject the tool above to continue." : undefined}
+          placeholder={placeholder}
+        />
       )}
-    </Card>
+    </section>
   );
 }

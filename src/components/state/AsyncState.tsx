@@ -1,26 +1,39 @@
+import type { ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 
 interface AsyncStateProps {
+  /** "error" when something failed; "empty" when there is simply nothing here yet. */
+  tone?: "error" | "empty";
   title: string;
-  description: string;
+  description: ReactNode;
   actionLabel?: string;
   onAction?: () => void;
+  /** Custom action, for example a link styled as a button. */
+  action?: ReactNode;
 }
 
-export function AsyncState({ title, description, actionLabel, onAction }: AsyncStateProps) {
+export function AsyncState({ tone = "error", title, description, actionLabel, onAction, action }: AsyncStateProps) {
+  const isError = tone === "error";
   return (
-    <Card className="surface-high border-none cloud-shadow p-12 text-center rounded-[12px]">
-      <AlertCircle className="mx-auto mb-6 h-12 w-12 text-destructive" />
-      <h3 className="mb-3 text-2xl font-display font-bold text-foreground leading-tight">{title}</h3>
-      <p className="mx-auto max-w-md text-sm text-muted-foreground font-sans leading-relaxed">{description}</p>
+    <div
+      role={isError ? "alert" : undefined}
+      className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-input p-5 sm:p-6"
+    >
+      <div>
+        <p className="flex items-center gap-2 font-medium">
+          {isError ? <AlertCircle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" /> : null}
+          {title}
+        </p>
+        <p className="mt-1 max-w-prose text-sm text-muted-foreground">{description}</p>
+      </div>
+      {action}
       {actionLabel && onAction ? (
-        <Button onClick={onAction} variant="outline" className="mt-8 rounded-[8px] font-bold px-6">
+        <Button onClick={onAction} variant="outline">
           {actionLabel}
         </Button>
       ) : null}
-    </Card>
+    </div>
   );
 }

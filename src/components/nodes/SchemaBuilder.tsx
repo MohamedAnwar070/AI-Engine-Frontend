@@ -1,133 +1,113 @@
+import { useId, useRef } from "react";
+import { Plus, Trash2 } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Card } from "@/components/ui/card";
-import { Plus, Trash2, Box } from "lucide-react";
 
 export interface SchemaField {
+  /** Stable row identity. Used for React keys and element ids, never saved. */
+  id: string;
   name: string;
   type: string;
 }
 
 interface SchemaBuilderProps {
-  title?: string;
+  kind: "input" | "output";
   fields: SchemaField[];
   onChange: (fields: SchemaField[]) => void;
 }
 
 const FIELD_TYPES = ["string", "number", "boolean", "array", "object"];
 
-export function SchemaBuilder({ title, fields, onChange }: SchemaBuilderProps) {
+let nextFieldId = 0;
+
+export function SchemaBuilder({ kind, fields, onChange }: SchemaBuilderProps) {
+  const baseId = useId();
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   const addField = () => {
-    const newFields = [...fields, { name: "", type: "string" }];
-    onChange(newFields);
+    nextFieldId += 1;
+    onChange([...fields, { id: `new-${nextFieldId}`, name: "", type: "string" }]);
   };
 
-  const removeField = (index: number) => {
-    const newFields = fields.filter((_, i) => i !== index);
-    onChange(newFields);
+  const removeField = (id: string) => {
+    onChange(fields.filter((field) => field.id !== id));
+    // The focused delete button is about to disappear.
+    addButtonRef.current?.focus();
   };
 
-  const updateField = (index: number, key: keyof SchemaField, value: string) => {
-    const newFields = [...fields];
-    newFields[index] = { ...newFields[index], [key]: value };
-    onChange(newFields);
+  const updateField = (id: string, changes: Partial<Pick<SchemaField, "name" | "type">>) => {
+    onChange(fields.map((field) => (field.id === id ? { ...field, ...changes } : field)));
   };
-
-  const validFieldsCount = fields.filter(f => f.name && f.name.trim()).length;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between mb-4">
-        {title && (
-          <div>
-            <h3 className="text-lg font-display font-bold text-foreground">{title}</h3>
-            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mt-1">
-              {validFieldsCount} VALID PARAMETER{validFieldsCount !== 1 ? 'S' : ''}
-            </p>
-          </div>
-        )}
-        <Button onClick={addField} size="sm" variant="outline" type="button" className="rounded-[6px] ghost-border h-9 font-bold text-xs uppercase tracking-tight hover:bg-primary hover:text-black transition-all">
-          <Plus className="h-4 w-4 mr-2" />
-          Add Parameter
-        </Button>
-      </div>
-
-      <div className="space-y-4">
-        {fields.length === 0 ? (
-          <div className="text-center py-12 rounded-[12px] bg-surface-lowest/50 ghost-border border-transparent">
-             <div className="flex justify-center mb-4">
-                <Box className="h-8 w-8 text-muted-foreground/30" />
-             </div>
-             <p className="text-sm font-sans font-medium text-muted-foreground">
-               No parameters defined for this node.
-             </p>
-          </div>
-        ) : (
-          fields.map((field, index) => (
-            <div key={index} className="flex gap-4 items-end animate-in fade-in slide-in-from-left-2 duration-300">
-              <div className="flex-[2] space-y-2">
-                <Label htmlFor={`field-name-${index}-${title}`} className="font-bold text-[10px] uppercase tracking-wider text-muted-foreground ml-1">Key</Label>
-                <Input
-                  id={`field-name-${index}-${title}`}
-                  value={field.name}
-                  onChange={(e) => updateField(index, "name", e.target.value)}
-                  placeholder="e.g. user_id"
-                  className="bg-surface-lowest ghost-border border-transparent h-10 rounded-[6px] font-mono text-xs"
-                />
-              </div>
-
-              <div className="flex-1 space-y-2">
-                <Label htmlFor={`field-type-${index}-${title}`} className="font-bold text-[10px] uppercase tracking-wider text-muted-foreground ml-1">Type</Label>
-                <Select
-                  value={field.type}
-                  onValueChange={(value) => updateField(index, "type", value)}
+    <div className="space-y-3">
+      {fields.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-input p-4 text-sm text-muted-foreground">
+          No {kind}s yet. Add one for each value this tool {kind === "input" ? "needs" : "returns"}.
+        </p>
+      ) : (
+        <ul className="divide-y rounded-lg border bg-card">
+          {fields.map((field, index) => {
+            const nameId = `${baseId}-name-${field.id}`;
+            const typeId = `${baseId}-type-${field.id}`;
+            // Imported tools can carry types this editor does not offer, so keep the current one selectable.
+            const types = FIELD_TYPES.includes(field.type) ? FIELD_TYPES : [...FIELD_TYPES, field.type];
+            return (
+              <li key={field.id} className="flex items-end gap-2 p-3">
+                <div className="min-w-0 flex-[2] space-y-1.5">
+                  <Label htmlFor={nameId}>Name</Label>
+                  <Input
+                    id={nameId}
+                    value={field.name}
+                    onChange={(e) => updateField(field.id, { name: e.target.value })}
+                    placeholder="user_id"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Label htmlFor={typeId}>Type</Label>
+                  <Select value={field.type} onValueChange={(type) => updateField(field.id, { type })}>
+                    <SelectTrigger id={typeId}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {types.filter(Boolean).map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={() => removeField(field.id)}
+                  aria-label={`Delete ${kind} ${field.name.trim() || index + 1}`}
+                  className="shrink-0 text-muted-foreground hover:text-destructive"
                 >
-                  <SelectTrigger id={`field-type-${index}-${title}`} className="bg-surface-lowest border-transparent rounded-[6px] h-10 font-sans text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="bg-surface-high border-none rounded-[8px] ghost-border">
-                    {FIELD_TYPES.map((type) => (
-                      <SelectItem key={type} value={type} className="text-xs font-sans font-medium focus:bg-primary/10">
-                        {type}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <Button
-                onClick={() => removeField(index)}
-                size="icon"
-                variant="ghost"
-                type="button"
-                className="h-10 w-10 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-[6px]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </div>
-          ))
-        )}
-      </div>
-
-      {fields.length > 0 && (
-        <div className="mt-6 p-5 bg-black/40 rounded-[8px] ghost-border border-transparent relative group">
-          <div className="absolute top-3 right-3 text-[9px] font-bold text-muted-foreground tracking-widest opacity-40 uppercase">JSON_SCHEMA_PREVIEW</div>
-          <p className="text-[10px] font-bold text-primary mb-3 uppercase tracking-widest font-sans">Schema Mapping:</p>
-          <pre className="text-[11px] font-mono text-emerald-400/80 leading-relaxed overflow-x-auto custom-scrollbar">
-            {JSON.stringify(
-              fields.reduce((acc, f) => {
-                if (f.name && f.name.trim()) acc[f.name] = f.type;
-                return acc;
-              }, {} as Record<string, string>),
-              null,
-              2
-            )}
-          </pre>
-        </div>
+                  <Trash2 aria-hidden="true" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Button ref={addButtonRef} type="button" size="sm" variant="outline" onClick={addField}>
+          <Plus aria-hidden="true" />
+          Add {kind}
+        </Button>
+        {fields.some((field) => !field.name.trim()) ? (
+          <p className="text-xs text-muted-foreground">Rows without a name are not saved.</p>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -1,90 +1,204 @@
-import { useEffect, useRef, useState, type ChangeEventHandler } from "react";
-import { CheckCircle2, Download, Save, Upload, Workflow, Monitor, Moon, Sun } from "lucide-react";
+import { type ChangeEventHandler, type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Card } from "@/components/ui/card";
+import { Section } from "@/components/layout/Section";
+import { RunStatus, type StatusTone } from "@/components/state/RunStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useDataWorkflows } from "@/domain/workflows";
 import { useHealthStatus } from "@/domain/settings";
-import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { useDataWorkflows } from "@/domain/workflows";
+import { api, type HealthResponse } from "@/lib/api";
+import { type FontSize, getFontSize, getTheme, setFontSize, setTheme, type Theme } from "@/lib/theme";
 
-const THEME_STORAGE_KEY = "arffy_theme";
-const FONT_SIZE_STORAGE_KEY = "arffy_font_size";
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const reasonOf = (error: unknown) => (error instanceof Error && error.message ? error.message : "Try again.");
 
 export default function Settings() {
+  return (
+    <PageContainer title="Settings" description="Appearance and the API address are saved in this browser only.">
+      <div className="max-w-3xl space-y-8">
+        <AppearanceSettings />
+        <ApiSettings />
+        <WorkspaceSettings />
+      </div>
+    </PageContainer>
+  );
+}
+
+function AppearanceSettings() {
+  const [theme, setThemeChoice] = useState<Theme>(getTheme);
+  const [fontSize, setFontSizeChoice] = useState<FontSize>(getFontSize);
+
+  return (
+    <Section title="Appearance" description="Changes apply right away.">
+      <div className="grid gap-4 rounded-lg border bg-card p-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="theme">Theme</Label>
+          <Select
+            value={theme}
+            onValueChange={(value) => {
+              setTheme(value as Theme);
+              setThemeChoice(value as Theme);
+            }}
+          >
+            <SelectTrigger id="theme">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="light">Light</SelectItem>
+              <SelectItem value="dark">Dark</SelectItem>
+              <SelectItem value="auto">Match system</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="font-size">Text size</Label>
+          <Select
+            value={fontSize}
+            onValueChange={(value) => {
+              setFontSize(value as FontSize);
+              setFontSizeChoice(value as FontSize);
+            }}
+          >
+            <SelectTrigger id="font-size">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="small">Small</SelectItem>
+              <SelectItem value="medium">Medium</SelectItem>
+              <SelectItem value="large">Large</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+const HEALTH: Record<string, { tone: StatusTone; label: string }> = {
+  healthy: { tone: "success", label: "Connected" },
+  degraded: { tone: "warning", label: "Connected, but something needs attention" },
+  unhealthy: { tone: "error", label: "Connected, but the API reports it is unhealthy" },
+};
+
+function HealthDetails({ health }: { health: HealthResponse }) {
+  const status = HEALTH[health.status] ?? { tone: "neutral" as const, label: `Connected, status ${health.status}` };
+  const rows = [
+    ["Database", health.mongodb],
+    ["Redis", health.redis],
+    ["LLM", [health.llm_provider, health.llm_status].filter(Boolean).join(", ")],
+    ["Tool runtimes", health.runtimes?.supported?.join(", ")],
+  ];
+  return (
+    <>
+      <RunStatus tone={status.tone}>{status.label}</RunStatus>
+      <dl className="mt-2 space-y-1 text-sm">
+        {rows.map(([label, value]) => (
+          <div key={label} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="break-words">{value || "Not available"}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+function ApiSettings() {
   const [apiUrl, setApiUrl] = useState(() => api.getBaseUrl());
-  const [theme, setTheme] = useState(() => {
-    if (typeof window === "undefined") return "dark";
-    return window.localStorage.getItem(THEME_STORAGE_KEY) || "dark";
-  });
-  const [fontSize, setFontSize] = useState(() => {
-    if (typeof window === "undefined") return "medium";
-    return window.localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "medium";
-  });
-  const [healthEnabled, setHealthEnabled] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [checkedUrl, setCheckedUrl] = useState<string | null>(null);
+  const [urlMissing, setUrlMissing] = useState(false);
+  // Checks run only when asked for, through refetch.
+  const healthQuery = useHealthStatus(false);
 
-  const healthQuery = useHealthStatus(healthEnabled);
+  const saveUrl = () => {
+    const missing = !apiUrl.trim();
+    setUrlMissing(missing);
+    if (missing) return false;
+    api.setBaseUrl(apiUrl);
+    return true;
+  };
+
+  const checkConnection = () => {
+    if (!saveUrl()) return;
+    setCheckedUrl(apiUrl);
+    void healthQuery.refetch();
+  };
+
+  const handleSave = (event: FormEvent) => {
+    event.preventDefault();
+    if (saveUrl()) toast.success("API address saved");
+  };
+
+  return (
+    <Section title="API address" description="The server this app sends its requests to.">
+      <form onSubmit={handleSave} noValidate className="rounded-lg border bg-card">
+        <div className="space-y-1.5 p-4">
+          <Label htmlFor="api-url">Address</Label>
+          <Input
+            id="api-url"
+            type="url"
+            autoComplete="off"
+            value={apiUrl}
+            onChange={(event) => {
+              setApiUrl(event.target.value);
+              setUrlMissing(false);
+            }}
+            placeholder="http://localhost:8000"
+            aria-invalid={urlMissing}
+            aria-describedby={urlMissing ? "api-url-error api-url-help" : "api-url-help"}
+            className="font-mono"
+          />
+          {urlMissing ? (
+            <p id="api-url-error" role="alert" className="text-sm text-destructive">
+              Enter the address of your API server.
+            </p>
+          ) : null}
+          <p id="api-url-help" className="text-xs text-muted-foreground">
+            Leave off the slash at the end. Checking the connection also saves the address.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-2">
+            <Button type="submit">Save address</Button>
+            <Button type="button" variant="outline" onClick={checkConnection} disabled={healthQuery.isFetching}>
+              {healthQuery.isFetching ? "Checking" : "Check connection"}
+            </Button>
+          </div>
+        </div>
+        <div role="status" className="border-t p-4">
+          {healthQuery.isFetching ? (
+            <p className="text-sm text-muted-foreground">Checking the connection</p>
+          ) : checkedUrl !== apiUrl ? (
+            <RunStatus tone="neutral">Not checked yet</RunStatus>
+          ) : healthQuery.isError ? (
+            <>
+              <RunStatus tone="error">Could not reach the API</RunStatus>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Check the address and that the server is running, then check again. {healthQuery.error?.message}
+              </p>
+            </>
+          ) : healthQuery.data ? (
+            <HealthDetails health={healthQuery.data} />
+          ) : null}
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+function WorkspaceSettings() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [skipped, setSkipped] = useState<string[]>([]);
   const { exportProjects, importProjects } = useDataWorkflows();
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, fontSize);
-
-    const root = document.documentElement;
-    const sizeMap: Record<string, string> = {
-      small: "14px",
-      medium: "16px",
-      large: "18px",
-    };
-    root.style.fontSize = sizeMap[fontSize] || "16px";
-
-    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    if (theme === "dark" || (theme === "auto" && prefersDark)) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
-  }, [theme, fontSize]);
-
-  const testConnection = async () => {
-    api.setBaseUrl(apiUrl);
-    setHealthEnabled(true);
-    const result = await healthQuery.refetch();
-    const status = result.data?.status;
-    if (status === "healthy" || status === "degraded") {
-      toast.success(
-        status === "healthy"
-          ? "Connection successful"
-          : `Connected (degraded): LLM ${result.data?.llm_status || "unknown"}`,
-      );
-    } else {
-      toast.error("Connection failed");
-    }
-  };
-
-  const handleSave = () => {
-    api.setBaseUrl(apiUrl);
-    toast.success("Settings saved successfully");
-  };
 
   const handleExport = async () => {
     try {
       const payload = await exportProjects.mutateAsync();
-      const count = Array.isArray(payload.projects)
-        ? payload.projects.length
-        : payload.project
-          ? 1
-          : 0;
+      const count = Array.isArray(payload.projects) ? payload.projects.length : payload.project ? 1 : 0;
       if (!count) {
-        toast.info("No projects to export");
+        toast.info("There are no projects to export");
         return;
       }
 
@@ -97,185 +211,101 @@ export default function Settings() {
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-      toast.success(`Exported ${count} project package${count === 1 ? "" : "s"} (v2)`);
-    } catch {
-      toast.error("Failed to export workspace");
+      toast.success(`Exported ${plural(count, "project")}`);
+    } catch (error) {
+      toast.error(`Could not export the workspace. ${reasonOf(error)}`);
     }
   };
 
-  const handleImportButtonClick = () => {
-    fileInputRef.current?.click();
-  };
-
-  const handleImportFileChange: ChangeEventHandler<HTMLInputElement> = (event) => {
-    const file = event.target.files?.[0];
+  const handleImportFile: ChangeEventHandler<HTMLInputElement> = async (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
     if (!file) return;
+    setSkipped([]);
 
-    const reader = new FileReader();
-    reader.onload = async () => {
+    try {
+      const text = await file.text();
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(String(reader.result));
-        const result = await importProjects.mutateAsync(parsed);
-        toast.success(
-          `Imported ${result.projects_imported} project(s), ${result.nodes_created} nodes` +
-            (result.nodes_skipped ? ` (${result.nodes_skipped} skipped)` : ""),
-        );
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to import projects");
-      } finally {
-        event.target.value = "";
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error("The file is not valid JSON. Choose a file exported from Perfect Engine.");
       }
-    };
-
-    reader.onerror = () => {
-      toast.error("Failed to read import file");
-      event.target.value = "";
-    };
-
-    reader.readAsText(file);
+      const result = await importProjects.mutateAsync(parsed);
+      setSkipped(result.results.flatMap((entry) => entry.node_errors.map((message) => `${entry.name}: ${message}`)));
+      toast.success(
+        `Imported ${plural(result.projects_imported, "project")} and ${plural(result.nodes_created, "tool")}` +
+          (result.nodes_skipped ? `. ${plural(result.nodes_skipped, "tool")} skipped` : ""),
+      );
+    } catch (error) {
+      toast.error(`Could not import the file. ${reasonOf(error)}`);
+    } finally {
+      input.value = "";
+    }
   };
-
-  const connectionStatus =
-    healthQuery.data?.status === "healthy" || healthQuery.data?.status === "degraded"
-      ? "success"
-      : healthQuery.isError
-        ? "error"
-        : "idle";
-  const connectionMessage = healthQuery.data
-    ? `Backend ${healthQuery.data.status} · LLM ${healthQuery.data.llm_provider} (${healthQuery.data.llm_status || "n/a"}) · Redis ${healthQuery.data.redis} · Runtimes: ${(healthQuery.data.runtimes?.supported || ["javascript"]).join(", ")}.`
-    : healthQuery.isError
-      ? "Could not reach backend. Check the URL and Redis/Mongo services."
-      : "Run a health check to verify backend orchestration.";
 
   return (
-    <PageContainer title="Settings" description="Configure orchestration, health, and import/export workflows">
-      <div className="max-w-4xl space-y-8 pb-20">
-        
-        {/* API CONFIG */}
-        <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary">
-              <Workflow className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-xl font-display font-bold">API Configuration</h2>
-              <p className="text-sm font-sans text-muted-foreground">Manage backend connectivity for the orchestration engine.</p>
-            </div>
+    <Section title="Workspace" description="Back up your projects, or copy them to another server.">
+      <div className="divide-y rounded-lg border bg-card">
+        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium">Export</h3>
+            <p id="export-help" className="mt-0.5 max-w-prose text-sm text-muted-foreground">
+              Downloads your projects and tools as one JSON file. MCP server settings are left out. Secrets typed
+              straight into tool code or headers are included, so store the file safely.
+            </p>
           </div>
-
-          <div className="space-y-6">
-            <div className="space-y-3">
-              <Label htmlFor="apiUrl" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">Backend Primary URL</Label>
-              <div className="flex flex-col sm:flex-row gap-3">
-                <Input 
-                  id="apiUrl" 
-                  value={apiUrl} 
-                  onChange={(e) => setApiUrl(e.target.value)} 
-                  placeholder="http://localhost:8000" 
-                  className="flex-1 bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-sans"
-                />
-                <Button onClick={testConnection} disabled={healthQuery.isFetching} variant="outline" className="h-12 px-8 rounded-[8px] font-bold">
-                  {healthQuery.isFetching ? "Verifying..." : "Verify Connection"}
-                </Button>
-              </div>
+          <Button
+            variant="outline"
+            className="shrink-0"
+            onClick={handleExport}
+            disabled={exportProjects.isPending}
+            aria-describedby="export-help"
+          >
+            {exportProjects.isPending ? "Exporting" : "Export workspace"}
+          </Button>
+        </div>
+        <div className="p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h3 className="text-sm font-medium">Import</h3>
+              <p id="import-help" className="mt-0.5 max-w-prose text-sm text-muted-foreground">
+                Adds the projects in an exported file as new projects. Your existing projects are not changed, so
+                importing the same file twice creates a second copy.
+              </p>
             </div>
-
-            <div className={cn(
-              "flex items-start gap-4 p-5 rounded-[8px] ghost-border transition-colors",
-              connectionStatus === "success" ? "bg-emerald-500/5 text-emerald-400" : connectionStatus === "error" ? "bg-destructive/5 text-destructive" : "bg-surface-lowest"
-            )}>
-              <div className="mt-1">
-                <CheckCircle2 className={cn("h-5 w-5", connectionStatus === "success" ? "text-emerald-400" : connectionStatus === "error" ? "text-destructive" : "text-primary")} />
-              </div>
-              <div className="flex-1">
-                <p className="text-sm font-sans font-medium leading-relaxed">{connectionMessage}</p>
-                {connectionStatus === "success" && <p className="text-[10px] uppercase font-bold tracking-widest mt-1.5 opacity-70">Orchestration status: ACTIVE</p>}
-              </div>
-            </div>
-
-            <Button onClick={handleSave} variant="premium" className="w-full sm:w-auto h-12 px-10 rounded-[8px] font-bold uppercase tracking-tight">
-              <Save className="h-4 w-4 mr-2" />
-              Save Environment
+            <Button
+              variant="outline"
+              className="shrink-0"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importProjects.isPending}
+              aria-describedby="import-help"
+            >
+              {importProjects.isPending ? "Importing" : "Import from file"}
             </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              aria-label="Workspace file"
+              className="hidden"
+              onChange={handleImportFile}
+            />
           </div>
-        </Card>
-
-        {/* APPEARANCE */}
-        <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary">
-              <Sun className="h-5 w-5" />
+          {skipped.length ? (
+            <div role="alert" className="mt-3 rounded-md bg-destructive-surface p-3 text-sm">
+              <p className="font-medium">These tools were not imported</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {skipped.map((message, index) => (
+                  <li key={index} className="break-words">
+                    {message}
+                  </li>
+                ))}
+              </ul>
             </div>
-            <div>
-              <h2 className="text-xl font-display font-bold">Visual Language</h2>
-              <p className="text-sm font-sans text-muted-foreground">Adjust the obsidian aesthetic and information density.</p>
-            </div>
-          </div>
-
-          <div className="grid gap-8 md:grid-cols-2">
-            <div className="space-y-3">
-              <Label htmlFor="theme" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">Theme Protocol</Label>
-              <Select value={theme} onValueChange={setTheme}>
-                <SelectTrigger id="theme" className="bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-sans">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="bg-surface-high ghost-border border-none rounded-[12px]">
-                  <SelectItem value="light" className="font-sans font-medium focus:bg-primary/10">Light Obsidian</SelectItem>
-                  <SelectItem value="dark" className="font-sans font-medium focus:bg-primary/10">Dark Digital Obsidian</SelectItem>
-                  <SelectItem value="auto" className="font-sans font-medium focus:bg-primary/10">System Default</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-3">
-              <Label htmlFor="fontSize" className="font-bold text-xs uppercase tracking-wider text-muted-foreground ml-1">Information Density</Label>
-              <Select value={fontSize} onValueChange={setFontSize}>
-                <SelectTrigger id="fontSize" className="bg-surface-lowest ghost-border border-transparent h-12 rounded-[8px] font-sans">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="bg-surface-high ghost-border border-none rounded-[12px]">
-                  <SelectItem value="small" className="font-sans font-medium focus:bg-primary/10">High Density (Small)</SelectItem>
-                  <SelectItem value="medium" className="font-sans font-medium focus:bg-primary/10">Balanced (Medium)</SelectItem>
-                  <SelectItem value="large" className="font-sans font-medium focus:bg-primary/10">Focus Mode (Large)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </Card>
-
-        {/* DATA WORKFLOWS */}
-        <Card className="surface-high border-none cloud-shadow p-8 rounded-[12px]">
-          <div className="flex items-start gap-4 mb-8">
-            <div className="p-2 rounded-[8px] bg-surface-highest ghost-border text-primary shrink-0">
-               <Download className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-xl font-display font-bold">Data Portability</h2>
-              <p className="text-sm font-sans text-muted-foreground">Import and export complete project portfolios through orchestration bundles.</p>
-            </div>
-          </div>
-
-          <div className="grid gap-6 md:grid-cols-2">
-            <div className="p-6 rounded-[12px] bg-surface-lowest ghost-border group hover:bg-surface-high transition-colors">
-              <Label className="font-bold font-sans text-foreground">Export Portfolio</Label>
-              <p className="text-xs text-muted-foreground mt-2 mb-6 leading-relaxed">Download all projects and nodes as one versioned JSON archive for backup or migration.</p>
-              <Button variant="outline" onClick={handleExport} disabled={exportProjects.isPending} className="w-full rounded-[8px] font-bold h-10 ghost-border group-hover:bg-primary group-hover:text-black group-hover:border-primary transition-all">
-                <Download className="h-4 w-4 mr-2" />
-                {exportProjects.isPending ? "Archiving..." : "Export Archive"}
-              </Button>
-            </div>
-
-            <div className="p-6 rounded-[12px] bg-surface-lowest ghost-border group hover:bg-surface-high transition-colors">
-              <Label className="font-bold font-sans text-foreground">Restore Workspace</Label>
-              <p className="text-xs text-muted-foreground mt-2 mb-6 leading-relaxed">Restore projects from an exported bundle. Warning: this may overwrite existing orchestration nodes.</p>
-              <Button variant="outline" onClick={handleImportButtonClick} disabled={importProjects.isPending} className="w-full rounded-[8px] font-bold h-10 ghost-border group-hover:bg-primary group-hover:text-black group-hover:border-primary transition-all">
-                <Upload className="h-4 w-4 mr-2" />
-                {importProjects.isPending ? "Restoring..." : "Import Workspace"}
-              </Button>
-              <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImportFileChange} />
-            </div>
-          </div>
-        </Card>
+          ) : null}
+        </div>
       </div>
-    </PageContainer>
+    </Section>
   );
 }

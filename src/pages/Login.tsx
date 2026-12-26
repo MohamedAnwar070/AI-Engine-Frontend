@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { LockKeyhole, LogIn } from "lucide-react";
-import { toast } from "sonner";
 
-import { PageContainer } from "@/components/layout/PageContainer";
-import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
+
+function describeFailure(error: unknown): string {
+  // fetch() rejects with a TypeError when the server cannot be reached at all.
+  if (error instanceof TypeError) return "Could not reach the server. Check that the backend is running, then try again.";
+  return error instanceof Error && error.message ? error.message : "Could not sign in. Try again.";
+}
 
 export default function Login() {
   const navigate = useNavigate();
@@ -16,54 +18,75 @@ export default function Login() {
   const { login } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const redirectPath = (location.state as { from?: string } | null)?.from || "/";
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    setError(null);
     setIsSubmitting(true);
     try {
       await login({ email, password });
-      toast.success("Signed in successfully");
       navigate(redirectPath, { replace: true });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Login failed");
+    } catch (cause) {
+      setError(describeFailure(cause));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <PageContainer title="Login" description="Authenticate into the governed orchestration control plane">
-      <div className="mx-auto max-w-md pt-12">
-        <Card className="glass-enhanced p-8">
-          <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-              <LockKeyhole className="h-6 w-6" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold">Secure Sign In</h2>
-              <p className="text-sm text-muted-foreground">Use your RBAC-enabled account to continue.</p>
-            </div>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required />
-            </div>
-            <div>
-              <Label htmlFor="password">Password</Label>
-              <Input id="password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
-            </div>
-            <Button type="submit" className="w-full" disabled={isSubmitting}>
-              <LogIn className="mr-2 h-4 w-4" />
-              {isSubmitting ? "Signing in..." : "Sign In"}
+    <div className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-4 py-10">
+      <p className="text-sm font-medium text-muted-foreground">Perfect Engine</p>
+      <h1 className="mt-1 text-2xl">Sign in</h1>
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            name="email"
+            type="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            autoComplete="username"
+            required
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="password">Password</Label>
+          <div className="flex gap-2">
+            <Input
+              id="password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              autoComplete="current-password"
+              required
+            />
+            <Button
+              type="button"
+              variant="outline"
+              aria-pressed={showPassword}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              onClick={() => setShowPassword((value) => !value)}
+            >
+              {showPassword ? "Hide" : "Show"}
             </Button>
-          </form>
-        </Card>
-      </div>
-    </PageContainer>
+          </div>
+        </div>
+        {error ? (
+          <p role="alert" className="rounded-md bg-destructive-surface p-3 text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <Button type="submit" className="w-full" disabled={isSubmitting}>
+          {isSubmitting ? "Signing in..." : "Sign in"}
+        </Button>
+      </form>
+    </div>
   );
 }
