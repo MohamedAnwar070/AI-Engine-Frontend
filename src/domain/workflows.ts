@@ -17,7 +17,7 @@ export function useDataWorkflows() {
       // Prefer backend export so runtime/http_config are always correct
       try {
         const payload = await api.exportWorkspace();
-        return payload as ProjectPackage;
+        return payload as unknown as ProjectPackage;
       } catch {
         const projects = await api.getProjects();
         const entries = await Promise.all(
@@ -70,6 +70,8 @@ export function useDataWorkflows() {
             description: entry.project.description,
             llm_prompt: entry.project.llm_prompt,
             llm_config: entry.project.llm_config,
+            engine_mode: entry.project.engine_mode,
+            agents: entry.project.agents,
           });
           let createdNodes = 0;
           let skipped = 0;
@@ -86,6 +88,7 @@ export function useDataWorkflows() {
                 http_config: node.http_config ?? null,
                 is_root: node.is_root,
                 dependencies: node.dependencies,
+                requires_approval: node.requires_approval,
               });
               createdNodes += 1;
             } catch (err) {

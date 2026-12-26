@@ -1,4 +1,4 @@
-import type { HttpToolConfig, LLMConfig, Node, NodeRuntime, Project } from "@/lib/api";
+import type { AgentDefinition, EngineMode, HttpToolConfig, LLMConfig, Node, NodeRuntime, Project } from "@/lib/api";
 
 /** Canonical Perfect Engine package (v2). */
 export interface PortableProject {
@@ -6,6 +6,8 @@ export interface PortableProject {
   description: string;
   llm_prompt: string;
   llm_config: LLMConfig;
+  engine_mode: EngineMode;
+  agents: AgentDefinition[];
 }
 
 export interface PortableNode {
@@ -20,6 +22,8 @@ export interface PortableNode {
   http_config?: HttpToolConfig | null;
   is_root: boolean;
   dependencies: string[];
+  /** Must survive import and export: dropping it would let a gated tool run unapproved. */
+  requires_approval: boolean;
 }
 
 export interface ProjectPackage {
@@ -57,6 +61,8 @@ function asProject(raw: Partial<Project> & Record<string, unknown>): PortablePro
       ...DEFAULT_LLM,
       ...(raw.llm_config || {}),
     },
+    engine_mode: raw.engine_mode === "graph" ? "graph" : "classic",
+    agents: Array.isArray(raw.agents) ? raw.agents : [],
   };
 }
 
@@ -83,6 +89,7 @@ function asNode(raw: Partial<Node> & Record<string, unknown>): PortableNode | nu
     http_config: (raw.http_config as HttpToolConfig | null | undefined) ?? null,
     is_root: Boolean(raw.is_root),
     dependencies: Array.isArray(raw.dependencies) ? raw.dependencies.map(String) : [],
+    requires_approval: raw.requires_approval === true,
   };
 }
 
