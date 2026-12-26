@@ -220,8 +220,8 @@ export default function Documentation() {
                 To continue the conversation, send the returned <Code>conversation_id</Code> with the next message.
               </li>
               <li>
-                For a new conversation, send <Code>"force_new": true</Code> or your own <Code>session_id</Code> for each
-                user. Without either, a Classic project continues its most recent conversation, whoever started it.
+                Or send your own <Code>session_id</Code> for each user, and each user keeps their own conversation. With
+                neither, every message starts a new one. Send <Code>"force_new": true</Code> to start over.
               </li>
               <li>
                 Get a token by sending <Code>email</Code> and <Code>password</Code> to <Code>/api/auth/login</Code>. Use
