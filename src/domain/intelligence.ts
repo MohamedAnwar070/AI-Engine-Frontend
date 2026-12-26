@@ -67,7 +67,7 @@ export function useToolAudits(projectId?: string, limit = 100) {
     queryKey: ["tool-audits", projectId, limit],
     queryFn: () => api.getToolAudits(projectId!, limit),
     enabled: !!projectId,
-    // No aggressive poll — refresh when project changes / window focus
+    // No aggressive poll: refresh when project changes / window focus
     staleTime: 20_000,
   });
 }

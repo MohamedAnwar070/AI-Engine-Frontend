@@ -28,7 +28,7 @@ export function useExecutionHistory(
     /** When false, skip the request entirely (e.g. user is on Chat tab). */
     enabled?: boolean;
     /**
-     * Live polling. Default false — refresh on mount/focus/invalidate only.
+     * Live polling. Default false: refresh on mount/focus/invalidate only.
      * Poll only while the Executions panel is visible.
      */
     poll?: boolean;
@@ -43,7 +43,7 @@ export function useExecutionHistory(
     queryKey: queryKeys.executionHistory(projectId, limit),
     queryFn: () => api.getExecutionHistory(projectId!, limit),
     enabled: !!projectId && enabled,
-    // No blind 10s polling — only when caller opts in (Executions tab open)
+    // No blind 10s polling, only when caller opts in (Executions tab open)
     refetchInterval: poll ? pollIntervalMs : false,
     refetchOnWindowFocus: poll,
     staleTime: poll ? 5_000 : 30_000,

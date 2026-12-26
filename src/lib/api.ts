@@ -32,8 +32,54 @@ export interface Project {
   description: string;
   llm_prompt: string;
   llm_config: LLMConfig;
+  engine_mode?: EngineMode;
+  agents?: AgentDefinition[];
+  mcp_servers?: McpServerConfig[];
   created_at: string;
   updated_at: string;
+}
+
+/** "classic" = one tool call per turn; "graph" = LangGraph workflow. */
+export type EngineMode = "classic" | "graph";
+
+export interface AgentDefinition {
+  name: string;
+  description: string;
+  system_prompt?: string;
+  node_names: string[];
+}
+
+export interface McpServerConfig {
+  name: string;
+  transport: "stdio" | "streamable_http";
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string | null;
+  url?: string | null;
+  headers?: Record<string, string>;
+  requires_approval?: boolean;
+  agent_names?: string[];
+}
+
+export interface PendingToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface PendingApproval {
+  type: string;
+  agent?: string;
+  tool_calls: PendingToolCall[];
+}
+
+export interface AgentTraceEvent {
+  id: string;
+  node: string;
+  event: string;
+  agent?: string;
+  [key: string]: unknown;
 }
 
 export interface ProjectPayload {
@@ -41,6 +87,9 @@ export interface ProjectPayload {
   description: string;
   llm_prompt: string;
   llm_config: LLMConfig;
+  engine_mode?: EngineMode;
+  agents?: AgentDefinition[];
+  mcp_servers?: McpServerConfig[];
   template_id?: string;
   template_variables?: Record<string, unknown>;
 }
@@ -69,6 +118,8 @@ export interface Node {
   };
   tool_code: string;
   http_config?: HttpToolConfig | null;
+  /** Graph mode: pause for a human decision before this tool runs. */
+  requires_approval?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -323,6 +374,10 @@ export interface ChatResponse {
   node_result?: any;
   execution_metadata?: ExecutionMetadata | null;
   debug_info?: string | null;
+  /** Graph mode: "awaiting_approval" means the run is paused at a checkpoint. */
+  status?: "completed" | "awaiting_approval";
+  pending_approval?: PendingApproval | null;
+  agent_trace?: AgentTraceEvent[];
   conversation_reset?: boolean;
   preserved_context?: {
     user_email?: string;
@@ -546,6 +601,20 @@ interface ErrorEnvelope {
   };
 }
 
+/** Validation failures name the field, e.g. "llm_config.model_name: String should have at least 1 character". */
+function describeError(error: ErrorEnvelope["error"]): string {
+  const details: unknown = error.details;
+  if (error.code !== "validation_error" || !Array.isArray(details) || details.length === 0) return error.message;
+  return details
+    .slice(0, 3)
+    .map((item: { loc?: unknown[]; msg?: string }) => {
+      const field = (item.loc ?? []).filter((part) => part !== "body").join(".");
+      const reason = (item.msg ?? "is not valid").replace(/^Value error, /, "");
+      return field ? `${field}: ${reason}` : reason;
+    })
+    .join(". ");
+}
+
 class ApiClient {
   private baseUrl: string;
 
@@ -599,7 +668,7 @@ class ApiClient {
       try {
         const errorPayload = (await response.json()) as ErrorEnvelope;
         if (errorPayload?.error?.message) {
-          message = errorPayload.error.message;
+          message = describeError(errorPayload.error);
         }
       } catch {
         // ignore parse errors
@@ -790,6 +859,13 @@ class ApiClient {
     return this.request<ChatResponse>('/api/chat', {
       method: 'POST',
       body: JSON.stringify(request),
+    });
+  }
+
+  async resumeAgentRun(conversationId: string, approved: boolean, reason?: string): Promise<ChatResponse> {
+    return this.request<ChatResponse>(`/api/agent/runs/${conversationId}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ approved, reason: reason || null }),
     });
   }
 

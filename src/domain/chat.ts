@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, type ConversationMessage, type ChatResponse } from "@/lib/api";
+import { api, type Conversation, type ConversationMessage, type ChatResponse, type PendingApproval } from "@/lib/api";
 import { queryKeys } from "@/domain/queryKeys";
 
 const buildSessionStorageKey = (projectId?: string | null) => `arffy_chat_session:${projectId || "global"}`;
@@ -38,11 +38,14 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
     return created;
   });
   const [conversationId, setConversationId] = useState<string | null>(initialConversationId || null);
+  // Graph mode: a tool call waiting for an operator decision.
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
 
   useEffect(() => {
     if (!projectId || typeof window === "undefined") return;
     const key = buildSessionStorageKey(projectId);
     const existing = window.sessionStorage.getItem(key);
+    setPendingApproval(null);
     if (existing) {
       setSessionId(existing);
       setConversationId(null);
@@ -53,6 +56,17 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
     setSessionId(created);
     setConversationId(null);
   }, [projectId]);
+
+  const appendAssistantMessage = (response: ChatResponse) => {
+    queryClient.setQueryData<Conversation>(queryKeys.conversation(response.conversation_id), (current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        updated_at: new Date().toISOString(),
+        messages: [...(current.messages || []), createOptimisticAssistantMessage(response)],
+      };
+    });
+  };
 
   const conversationQuery = useQuery({
     queryKey: queryKeys.conversation(conversationId),
@@ -95,6 +109,8 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
     },
     onSuccess: (response, message) => {
       setConversationId(response.conversation_id);
+      const awaitingApproval = response.status === "awaiting_approval";
+      setPendingApproval(awaitingApproval ? response.pending_approval || null : null);
       if (response.node_executed && projectId) {
         queryClient.invalidateQueries({ queryKey: queryKeys.executionHistoryRoot(projectId) });
         queryClient.invalidateQueries({ queryKey: queryKeys.stats });
@@ -110,7 +126,7 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
             is_test: false,
             messages: [
               { role: "user", content: message, timestamp: new Date().toISOString() },
-              createOptimisticAssistantMessage(response),
+              ...(awaitingApproval ? [] : [createOptimisticAssistantMessage(response)]),
             ],
           };
         }
@@ -126,10 +142,30 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
           messages: [
             ...messages,
             ...(needsUserMessage ? [{ role: "user", content: message, timestamp: new Date().toISOString() }] : []),
-            createOptimisticAssistantMessage(response),
+            // While a run is paused there is no answer yet; the approval card is shown instead.
+            ...(awaitingApproval ? [] : [createOptimisticAssistantMessage(response)]),
           ],
         };
       });
+    },
+  });
+
+  const resolveApprovalMutation = useMutation({
+    mutationFn: async ({ approved, reason }: { approved: boolean; reason?: string }) => {
+      return api.resumeAgentRun(conversationId!, approved, reason);
+    },
+    onSuccess: (response) => {
+      if (response.status === "awaiting_approval") {
+        // The agent asked for another gated tool after this one.
+        setPendingApproval(response.pending_approval || null);
+        return;
+      }
+      setPendingApproval(null);
+      appendAssistantMessage(response);
+      if (response.node_executed && projectId) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.executionHistoryRoot(projectId) });
+        queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+      }
     },
   });
 
@@ -142,6 +178,7 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
     }
     setSessionId(newSessionId);
     setConversationId(null);
+    setPendingApproval(null);
   };
 
   return {
@@ -153,7 +190,10 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
     isConversationLoading: conversationQuery.isLoading,
     isSending: sendMessageMutation.isPending,
     sendMessage: sendMessageMutation.mutateAsync,
+    pendingApproval,
+    resolveApproval: resolveApprovalMutation.mutateAsync,
+    isResolvingApproval: resolveApprovalMutation.isPending,
     resetSession,
-    error: conversationQuery.error || sendMessageMutation.error,
+    error: conversationQuery.error || sendMessageMutation.error || resolveApprovalMutation.error,
   };
 }
