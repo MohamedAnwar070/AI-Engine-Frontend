@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Conversation, type ConversationMessage, type ChatResponse, type PendingApproval } from "@/lib/api";
 import { queryKeys } from "@/domain/queryKeys";
 
-const buildSessionStorageKey = (projectId?: string | null) => `arffy_chat_session:${projectId || "global"}`;
+const buildSessionStorageKey = (projectId?: string | null) => `perfect_engine_chat_session:${projectId || "global"}`;
 
 function generateSessionId(projectId?: string | null) {
   return `${projectId || "project"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

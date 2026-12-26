@@ -1,6 +1,6 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-const API_BASE_URL_STORAGE_KEY = "arffy_api_base_url";
-const AUTH_TOKEN_STORAGE_KEY = "arffy_auth_token";
+const API_BASE_URL_STORAGE_KEY = "perfect_engine_api_base_url";
+const AUTH_TOKEN_STORAGE_KEY = "perfect_engine_auth_token";
 
 const getStoredApiBaseUrl = (): string => {
   if (typeof window === "undefined") {

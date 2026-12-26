@@ -3,8 +3,8 @@ import { useSyncExternalStore } from "react";
 export type Theme = "light" | "dark" | "auto";
 export type FontSize = "small" | "medium" | "large";
 
-const THEME_KEY = "arffy_theme";
-const FONT_SIZE_KEY = "arffy_font_size";
+const THEME_KEY = "perfect_engine_theme";
+const FONT_SIZE_KEY = "perfect_engine_font_size";
 const FONT_SIZES: Record<FontSize, string> = { small: "14px", medium: "16px", large: "18px" };
 
 const listeners = new Set<() => void>();
