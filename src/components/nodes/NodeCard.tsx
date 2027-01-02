@@ -9,11 +9,13 @@ import type { Node } from "@/lib/api";
 interface NodeCardProps {
   node: Node;
   editTo: string;
+  onDelete: () => void;
 }
 
 /** One tool as a list row. Render inside a `ul`. */
-export function NodeCard({ node, editTo }: NodeCardProps) {
+export function NodeCard({ node, editTo, onDelete }: NodeCardProps) {
   const inputs = Object.entries(node.node_schema?.inputs ?? {});
+  const optional = node.node_schema?.optional ?? [];
 
   return (
     <li className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
@@ -36,6 +38,7 @@ export function NodeCard({ node, editTo }: NodeCardProps) {
               {inputs.map(([name, type]) => (
                 <span key={name} className="break-all font-mono">
                   <span className="text-foreground">{name}</span> {type}
+                  {optional.includes(name) ? " (optional)" : ""}
                 </span>
               ))}
             </>
@@ -44,12 +47,24 @@ export function NodeCard({ node, editTo }: NodeCardProps) {
           )}
         </p>
       </div>
-      <Button asChild variant="outline" size="sm" className="shrink-0 self-start">
-        <Link to={editTo} aria-label={`Edit tool ${node.name}`}>
-          <Pencil aria-hidden="true" />
-          Edit
-        </Link>
-      </Button>
+      <div className="flex shrink-0 gap-2 self-start">
+        <Button asChild variant="outline" size="sm">
+          <Link to={editTo} aria-label={`Edit tool ${node.name}`}>
+            <Pencil aria-hidden="true" />
+            Edit
+          </Link>
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-destructive"
+          aria-label={`Delete tool ${node.name}`}
+          onClick={onDelete}
+        >
+          Delete
+        </Button>
+      </div>
     </li>
   );
 }

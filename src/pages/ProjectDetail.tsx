@@ -1,13 +1,17 @@
-import { Fragment, useId, useRef, useState, type ChangeEventHandler } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ChangeEventHandler } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { ChatConversationPanel } from "@/components/chat/ChatConversationPanel";
+import { DocumentsPanel } from "@/components/documents/DocumentsPanel";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Section } from "@/components/layout/Section";
 import { NodeCard } from "@/components/nodes/NodeCard";
+import { OpenApiImportDialog } from "@/components/openapi/OpenApiImportDialog";
+import { ConfirmDialog } from "@/components/share/ConfirmDialog";
+import { SharePanel } from "@/components/share/SharePanel";
 import { AsyncState } from "@/components/state/AsyncState";
 import { PageSkeleton } from "@/components/state/PageSkeleton";
 import { RunStatus, type StatusTone } from "@/components/state/RunStatus";
@@ -16,12 +20,13 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useChatSession } from "@/domain/chat";
+import { useDocumentUploads } from "@/domain/documents";
 import { useLLMProviders } from "@/domain/llmProviders";
 import { useExecutionHistory, useNodeMutations, useProjectNodes } from "@/domain/nodes";
 import { buildProjectPackage, downloadJson, normalizePackage } from "@/domain/packageFormat";
-import { getEffectiveModelName, getPinnedProvider, useProject } from "@/domain/projects";
+import { getEffectiveModelName, getPinnedProvider, useProject, useProjectMutations } from "@/domain/projects";
 import { queryKeys } from "@/domain/queryKeys";
-import { api, type ExecutionHistoryItem } from "@/lib/api";
+import { api, type ExecutionHistoryItem, type Node } from "@/lib/api";
 import { fullTime, timeAgo } from "@/lib/time";
 
 const RUN_STATUS: Record<ExecutionHistoryItem["metadata"]["status"], { tone: StatusTone; label: string }> = {
@@ -121,6 +126,10 @@ export default function ProjectDetail() {
   const [activeTab, setActiveTab] = useState("overview");
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isImportingApi, setIsImportingApi] = useState(false);
+  const [toolToDelete, setToolToDelete] = useState<Node | null>(null);
+  const [isDeletingProject, setIsDeletingProject] = useState(false);
+  const tabsRef = useRef<HTMLDivElement>(null);
 
   const queryClient = useQueryClient();
   const projectQuery = useProject(id);
@@ -128,7 +137,19 @@ export default function ProjectDetail() {
   const providersQuery = useLLMProviders();
   const providers = providersQuery.data;
   const chatSession = useChatSession(id);
-  const { createNode } = useNodeMutations(id);
+  const { createNode, deleteNode } = useNodeMutations(id);
+  const { deleteProject } = useProjectMutations();
+  const documentUploads = useDocumentUploads(id);
+
+  // The row of tabs scrolls sideways on a phone, and a button can open a tab that is out of view.
+  useEffect(() => {
+    const list = tabsRef.current;
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    if (!list || !tab) return;
+    const [listBox, tabBox] = [list.getBoundingClientRect(), tab.getBoundingClientRect()];
+    if (tabBox.left < listBox.left) list.scrollLeft -= listBox.left - tabBox.left;
+    else if (tabBox.right > listBox.right) list.scrollLeft += tabBox.right - listBox.right;
+  }, [activeTab]);
 
   // Only fetch/poll executions while that tab is open (not on Chat/Overview)
   const executionHistoryQuery = useExecutionHistory(id, 20, {
@@ -283,6 +304,17 @@ export default function ProjectDetail() {
   const runs = executionHistoryQuery.data;
   const editToolPath = (nodeId: string) => `/projects/${id}/nodes/${nodeId}/edit`;
 
+  const toolUsers = toolToDelete
+    ? [
+        ...(project.agents ?? [])
+          .filter((agent) => agent.node_names.includes(toolToDelete.name))
+          .map((agent) => `agent ${agent.name}`),
+        ...nodes
+          .filter((node) => node.node_id !== toolToDelete.node_id && node.dependencies?.includes(toolToDelete.name))
+          .map((node) => `tool ${node.name}`),
+      ]
+    : [];
+
   const pinnedProvider = getPinnedProvider(project, providers);
   const isPinned = Boolean(project.llm_config?.provider_id?.trim());
   const providerLabel = !isPinned
@@ -349,12 +381,14 @@ export default function ProjectDetail() {
       }
     >
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList aria-label="Project sections">
+        <TabsList ref={tabsRef} aria-label="Project sections">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="nodes">{nodesFailed ? "Tools" : `Tools (${nodes.length})`}</TabsTrigger>
+          <TabsTrigger value="documents">Documents</TabsTrigger>
           <TabsTrigger value="chat">Chat</TabsTrigger>
           <TabsTrigger value="testing">Test runs</TabsTrigger>
           <TabsTrigger value="executions">Runs</TabsTrigger>
+          <TabsTrigger value="share">Share</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-8">
@@ -379,16 +413,27 @@ export default function ProjectDetail() {
               {project.llm_prompt || "Not available"}
             </pre>
           </Section>
+
+          <Section title="Delete project" description="Removes the project and everything stored for it. You cannot undo this.">
+            <Button variant="outline" className="text-destructive" onClick={() => setIsDeletingProject(true)}>
+              Delete project
+            </Button>
+          </Section>
         </TabsContent>
 
         <TabsContent value="nodes">
           <Section
             title="Tools"
-            description="What the model can call in this project. Import tools adds tools from a JSON file. A full project package is imported as a new project instead."
+            description="What the model can call in this project. Import from API file creates tools from an OpenAPI file. Import tools adds tools exported from Perfect Engine, and imports a full project package as a new project."
             actions={
-              <Button asChild>
-                <Link to={`/projects/${id}/nodes/new`}>New tool</Link>
-              </Button>
+              <>
+                <Button variant="outline" onClick={() => setIsImportingApi(true)}>
+                  Import from API file
+                </Button>
+                <Button asChild>
+                  <Link to={`/projects/${id}/nodes/new`}>New tool</Link>
+                </Button>
+              </>
             }
           >
             {nodesFailed ? (
@@ -402,7 +447,7 @@ export default function ProjectDetail() {
               <AsyncState
                 tone="empty"
                 title="No tools yet"
-                description="The model can only answer from its prompt until you add a tool. Use New tool to write one, or Import tools to add them from a file."
+                description="The model can only answer from its prompt until you add a tool. Use New tool to write one, or Import from API file to create tools from the file that describes your API."
               />
             ) : (
               <>
@@ -414,12 +459,25 @@ export default function ProjectDetail() {
                 ) : null}
                 <ul className="divide-y rounded-lg border bg-card">
                   {nodes.map((node) => (
-                    <NodeCard key={node.node_id} node={node} editTo={editToolPath(node.node_id)} />
+                    <NodeCard
+                      key={node.node_id}
+                      node={node}
+                      editTo={editToolPath(node.node_id)}
+                      onDelete={() => setToolToDelete(node)}
+                    />
                   ))}
                 </ul>
               </>
             )}
           </Section>
+        </TabsContent>
+
+        <TabsContent value="documents">
+          <DocumentsPanel projectId={id!} isGraph={isGraph} uploads={documentUploads} />
+        </TabsContent>
+
+        <TabsContent value="share">
+          <SharePanel projectId={id!} isGraph={isGraph} />
         </TabsContent>
 
         <TabsContent value="chat">
@@ -480,6 +538,59 @@ export default function ProjectDetail() {
           </Section>
         </TabsContent>
       </Tabs>
+
+      {isImportingApi ? (
+        <OpenApiImportDialog projectId={id!} isGraph={isGraph} onClose={() => setIsImportingApi(false)} />
+      ) : null}
+      {toolToDelete ? (
+        <ConfirmDialog
+          title={`Delete tool ${toolToDelete.name}?`}
+          description={
+            <>
+              <p>The assistant can no longer call it. Its earlier runs stay in the list of runs. You cannot undo this.</p>
+              {toolUsers.length ? <p>These still name it, so check them afterwards: {toolUsers.join(", ")}.</p> : null}
+            </>
+          }
+          confirmLabel="Delete tool"
+          pendingLabel="Deleting..."
+          onConfirm={async () => {
+            await deleteNode.mutateAsync(toolToDelete.node_id);
+            toast.success("Tool deleted");
+          }}
+          onClose={() => setToolToDelete(null)}
+        />
+      ) : null}
+      {isDeletingProject ? (
+        <ConfirmDialog
+          title={`Delete project ${project.name}?`}
+          description={
+            <>
+              <p>This removes, for good:</p>
+              <ul className="list-disc pl-5">
+                <li>
+                  {nodesFailed ? "all tools" : `${nodes.length} ${nodes.length === 1 ? "tool" : "tools"}`} and their
+                  earlier versions
+                </li>
+                <li>all share links, which stop working at once</li>
+                <li>all documents, also those added by visitors</li>
+                <li>all chats, runs, test runs and saved prompts</li>
+              </ul>
+              <p>Export the project first if you may need its prompt and tools again.</p>
+            </>
+          }
+          typeToConfirm={project.name}
+          confirmLabel="Delete project"
+          pendingLabel="Deleting..."
+          onConfirm={async () => {
+            await deleteProject.mutateAsync(project.project_api_id);
+            toast.success("Project deleted");
+            navigate("/projects", { replace: true });
+            // Once this page is gone, so it does not ask for the deleted project again.
+            setTimeout(() => queryClient.removeQueries({ queryKey: queryKeys.project(id) }), 0);
+          }}
+          onClose={() => setIsDeletingProject(false)}
+        />
+      ) : null}
     </PageContainer>
   );
 }
