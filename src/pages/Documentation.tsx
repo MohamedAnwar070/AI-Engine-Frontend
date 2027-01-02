@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { toast } from "sonner";
 
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Section } from "@/components/layout/Section";
-import { Button } from "@/components/ui/button";
+import { CodeBlock } from "@/components/share/CodeBlock";
+import { nodeLinkExample, SECRET_VARIABLE } from "@/domain/share";
 
 const TOPICS = [
   { id: "basics", title: "Projects and tools" },
@@ -12,6 +12,10 @@ const TOPICS = [
   { id: "http", title: "HTTP tools" },
   { id: "runs", title: "When a tool fails" },
   { id: "modes", title: "Classic, Graph and approvals" },
+  { id: "openapi", title: "Import tools from an API file" },
+  { id: "documents", title: "Documents" },
+  { id: "share", title: "Share links" },
+  { id: "users", title: "Signed-in users" },
   { id: "api", title: "Call a project from your app" },
 ] as const;
 
@@ -29,8 +33,8 @@ const PYTHON_EXAMPLE = `def execute_node(inputs):
 
 const HTTP_EXAMPLE = `Method:         GET
 URL:            {{env:SHOP_API_URL}}/orders/{{order_id}}
-Headers:        { "Authorization": "Bearer {{env:SHOP_API_KEY}}" }
-Body template:  { "include": "{{include}}" }`;
+Query values:   { "include": "{{include}}" }
+Headers:        { "Authorization": "Bearer {{env:SHOP_API_KEY}}" }`;
 
 const CURL_EXAMPLE = `curl -X POST "https://your-server.example.com/api/chat" \\
   -H "Content-Type: application/json" \\
@@ -49,41 +53,11 @@ function Code({ children }: { children: ReactNode }) {
   return <code className="break-words rounded-sm bg-muted px-1 py-0.5 font-mono text-xs">{children}</code>;
 }
 
-function CodeBlock({ label, code }: { label: string; code: string }) {
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      toast.success("Copied");
-    } catch {
-      toast.error("Could not copy. Select the text and copy it instead.");
-    }
-  };
-
-  return (
-    <div className="min-w-0 rounded-lg border bg-card">
-      <div className="flex items-center justify-between gap-2 border-b py-1 pl-4 pr-1">
-        <p className="text-sm text-muted-foreground">{label}</p>
-        <Button variant="ghost" size="sm" onClick={copy} aria-label={`Copy: ${label}`}>
-          Copy
-        </Button>
-      </div>
-      <pre
-        tabIndex={0}
-        role="region"
-        aria-label={label}
-        className="overflow-x-auto p-4 font-mono text-xs leading-relaxed"
-      >
-        {code}
-      </pre>
-    </div>
-  );
-}
-
 function Topic({ id, children }: { id: (typeof TOPICS)[number]["id"]; children: ReactNode }) {
   return (
     <div id={id} className="scroll-mt-20 lg:scroll-mt-8">
       <Section title={TOPICS.find((topic) => topic.id === id)!.title}>
-        <div className="space-y-3 text-sm leading-relaxed [&>p]:max-w-prose [&>ul]:max-w-prose [&>ul]:list-disc [&>ul]:space-y-1.5 [&>ul]:pl-5">
+        <div className="space-y-3 text-sm leading-relaxed [&>p]:max-w-prose [&>ul]:max-w-prose [&>ul]:list-disc [&>ul]:space-y-1.5 [&>ul]:pl-5 [&_a]:underline [&_a]:underline-offset-4">
           {children}
         </div>
       </Section>
@@ -151,8 +125,8 @@ export default function Documentation() {
             <CodeBlock label="HTTP example, with the inputs order_id and include" code={HTTP_EXAMPLE} />
             <ul>
               <li>
-                <Code>{"{{field}}"}</Code> is replaced by the input with that name. Write it without spaces. It works in
-                the URL, headers and body template, and values are inserted as text.
+                <Code>{"{{field}}"}</Code> is replaced by the input with that name. It works in the URL, query
+                values, headers and body.
               </li>
               <li>
                 <Code>{"{{env:VAR}}"}</Code> is replaced by an environment variable on the API server. Use it for
@@ -160,13 +134,22 @@ export default function Documentation() {
                 not sent and the run fails.
               </li>
               <li>
-                For GET, DELETE and HEAD, the body template becomes the query string and replaces any query string
-                written in the URL. For other methods it is sent as JSON.
+                <Code>{"{{user.id}}"}</Code>, <Code>{"{{user.email}}"}</Code>, <Code>{"{{user.name}}"}</Code> and{" "}
+                <Code>{"{{user.token}}"}</Code> are replaced by details of the <a href="#users">signed-in user</a>. The
+                assistant never sees them.
               </li>
-              <li>If you leave the body template blank, all inputs are sent.</li>
               <li>
-                A body field that is only a placeholder, such as <Code>{'"{{include}}"'}</Code>, is left out when that
-                input is missing.
+                Query values are added to the URL for every method. The body is sent as JSON, but not with GET, DELETE
+                and HEAD. For those three it becomes the query string if there are no query values.
+              </li>
+              <li>If you leave the body blank, all inputs are sent.</li>
+              <li>
+                A query value, header or body field that is only a placeholder, such as{" "}
+                <Code>{'"{{include}}"'}</Code>, is left out when that input is missing.
+              </li>
+              <li>
+                By default, body values are sent as text. Choose "Keep numbers, true or false, and lists as they are" if
+                your API needs their real types.
               </li>
             </ul>
           </Topic>
@@ -180,7 +163,8 @@ export default function Documentation() {
               <li>By default, a run is stopped after about 30 seconds. The server can change this.</li>
               <li>
                 By default, a run that fails with a timeout or network error is tried once more. Make tools that change
-                data safe to run twice.
+                data safe to run twice. Tools that need approval, and HTTP tools that do not use GET or HEAD, are not
+                tried again.
               </li>
             </ul>
           </Topic>
@@ -203,6 +187,106 @@ export default function Documentation() {
               the tool and its values, with the buttons "Approve and run" and "Reject". If you reject it, the tool does
               not run and the model is told so.
             </p>
+          </Topic>
+
+          <Topic id="openapi">
+            <p>
+              If your API has an OpenAPI or Swagger file, you do not have to write tools by hand. Open the Tools tab of a
+              project and choose "Import from API file". Paste the file, choose it, or give its address.
+            </p>
+            <ul>
+              <li>Each operation you choose becomes one HTTP tool, which you can edit afterwards.</li>
+              <li>
+                Operations that need a file upload, form data or a cookie cannot be used. The list shows the reason.
+              </li>
+              <li>
+                To sign in to the API, use each user's own token, or one key saved on the server as an environment
+                variable. Never type a real key into the form.
+              </li>
+              <li>
+                Tie inputs such as <Code>user_id</Code> or <Code>customer_id</Code> to the signed-in user. The server then
+                fills them in, and nobody can ask for another person's data by naming a different id. An id inside an
+                object or a list cannot be tied to the user.
+              </li>
+              <li>Tools that change data ask for approval unless you turn that off. This needs Graph mode.</li>
+              <li>A tool whose name already exists in the project is skipped, not replaced.</li>
+            </ul>
+          </Topic>
+
+          <Topic id="documents">
+            <p>
+              Add files in the Documents tab, and the assistant can search them to answer. The answer names the file it
+              came from. Documents are used only in Graph mode.
+            </p>
+            <ul>
+              <li>PDF, DOCX, TXT, MD and CSV files work, up to 10 MB each. A PDF can have up to 300 pages.</li>
+              <li>Scanned pages without text do not work, because the text in pictures is not read.</li>
+              <li>
+                "Word search only" means that the file is found by the words in it, not by meaning. This happens when no
+                provider of the project could prepare the file for search by meaning.
+              </li>
+              <li>
+                Documents you add here can be used in every chat of the project. Files a visitor adds through a share link
+                are used only in that visitor's chat.
+              </li>
+            </ul>
+          </Topic>
+
+          <Topic id="share">
+            <p>
+              A share link opens a page with only a chat. Create one in the Share tab of a project. It needs Graph mode.
+            </p>
+            <ul>
+              <li>
+                "Anyone with the link" needs no sign-in. Use it for general questions and documents. Tools that need to
+                know the user do not work there.
+              </li>
+              <li>"Only users my website has signed in" lets in only people your own server has signed in.</li>
+              <li>
+                Limits cap how many messages one person and all people together can send, and how many files one person can
+                keep. Days are counted in UTC.
+              </li>
+              <li>You can switch a link off, give it an end date, or delete it. It then stops working at once.</li>
+              <li>
+                Visitors do not see tool names, results or approvals. If a tool needs approval, they are told that your
+                team is checking, and the answer appears in their chat after you decide.
+              </li>
+            </ul>
+          </Topic>
+
+          <Topic id="users">
+            <p>
+              For a signed link, your server creates a short-lived token that says who the user is, and sends the user to
+              the link with that token after <Code>#token=</Code>. The token is a JWT, signed with HS256 and the signing
+              secret of the link.
+            </p>
+            <CodeBlock label="Node.js example" code={nodeLinkExample("https://your-address.example.com/c/YOUR_LINK")} />
+            <ul>
+              <li>
+                Run this code on your server, never in the browser. Keep the secret in an environment variable such as{" "}
+                <Code>{SECRET_VARIABLE}</Code>.
+              </li>
+              <li>
+                <Code>sub</Code> is the user id and <Code>exp</Code> is when the token ends, at most 24 hours ahead. Both
+                are required. <Code>name</Code>, <Code>email</Code> and <Code>api_token</Code> are optional.
+              </li>
+              <li>
+                Tools can use these values as <Code>{"{{user.id}}"}</Code>, <Code>{"{{user.name}}"}</Code>,{" "}
+                <Code>{"{{user.email}}"}</Code> and <Code>{"{{user.token}}"}</Code>. The last one is{" "}
+                <Code>api_token</Code>, the user's own token for your API.
+              </li>
+              <li>
+                To keep each person to their own data, prefer the header{" "}
+                <Code>{"Authorization: Bearer {{user.token}}"}</Code> over sending <Code>{"{{user.id}}"}</Code>. Your API
+                then checks for itself, on every call, who is asking. An id alone works only if your API trusts Perfect
+                Engine to send the right one.
+              </li>
+              <li>
+                The secret is shown once. If it is lost or leaked, replace it in the Share tab. Everyone who uses the link
+                is then signed out.
+              </li>
+              <li>To see the chat as one of your users, choose "Try it as a user" next to the link.</li>
+            </ul>
           </Topic>
 
           <Topic id="api">
