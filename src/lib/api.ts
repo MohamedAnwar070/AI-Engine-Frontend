@@ -2,7 +2,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000
 const API_BASE_URL_STORAGE_KEY = "perfect_engine_api_base_url";
 const AUTH_TOKEN_STORAGE_KEY = "perfect_engine_auth_token";
 
-const getStoredApiBaseUrl = (): string => {
+export const getStoredApiBaseUrl = (): string => {
   if (typeof window === "undefined") {
     return API_BASE_URL;
   }
@@ -69,6 +69,7 @@ export interface PendingToolCall {
 }
 
 export interface PendingApproval {
+  approval_id?: string;
   type: string;
   agent?: string;
   tool_calls: PendingToolCall[];
@@ -100,7 +101,20 @@ export interface HttpToolConfig {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
   url: string;
   headers?: Record<string, string>;
+  /** Query string values, for any method. */
+  query_template?: Record<string, unknown>;
   body_template?: unknown;
+  /** "json" keeps numbers, booleans and lists as they are. "text" sends every value as text. */
+  body_mode?: "text" | "json";
+}
+
+export interface NodeSchema {
+  inputs: Record<string, string>;
+  outputs: Record<string, string>;
+  /** What each input means. Shown to the model. */
+  descriptions?: Record<string, string>;
+  /** Inputs the model may leave out. */
+  optional?: string[];
 }
 
 export interface Node {
@@ -112,10 +126,7 @@ export interface Node {
   is_root: boolean;
   dependencies?: string[];
   runtime?: NodeRuntime;
-  node_schema: {
-    inputs: Record<string, string>;
-    outputs: Record<string, string>;
-  };
+  node_schema: NodeSchema;
   tool_code: string;
   http_config?: HttpToolConfig | null;
   /** Graph mode: pause for a human decision before this tool runs. */
@@ -161,10 +172,7 @@ export interface NodeVersion {
   version_number: number;
   name: string;
   description: string;
-  node_schema: {
-    inputs: Record<string, string>;
-    outputs: Record<string, string>;
-  };
+  node_schema: NodeSchema;
   tool_code: string;
   is_root: boolean;
   dependencies: string[];
@@ -546,6 +554,8 @@ export interface LLMProviderPayload {
   base_url?: string;
   api_key_env?: string;
   api_key?: string;
+  /** Reuse the stored key of another model with the same provider and address. */
+  copy_key_from?: string;
   extra_params?: Record<string, unknown>;
   auth_type?: "bearer" | "x-api-key" | "query" | "none";
   auth_header?: string;
@@ -588,6 +598,108 @@ export interface LLMProviderTestResult {
   sample_text?: string;
   error?: string | null;
   tested_at: string;
+}
+
+export type ShareLinkAccess = "anyone" | "signed";
+
+export interface ShareLinkLimits {
+  messages_per_minute: number;
+  messages_per_visitor_per_day: number;
+  messages_per_day: number;
+  files_per_visitor: number;
+}
+
+export interface ShareLinkPayload {
+  name: string;
+  greeting: string;
+  access: ShareLinkAccess;
+  allow_uploads: boolean;
+  enabled: boolean;
+  expires_at: string | null;
+  limits: ShareLinkLimits;
+}
+
+export interface ShareLink extends ShareLinkPayload {
+  link_id: string;
+  slug: string;
+  project_api_id: string;
+  messages_today: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShareLinkSecret {
+  link: ShareLink;
+  /** Returned when the secret is created or replaced, never again. */
+  signing_secret: string;
+}
+
+export interface ShareLinkTestUser {
+  id: string;
+  name?: string;
+  email?: string;
+  token?: string;
+}
+
+export interface ProjectDocument {
+  document_id: string;
+  filename: string;
+  size: number;
+  status: "processing" | "ready" | "failed";
+  error: string | null;
+  page_count: number | null;
+  chunk_count: number;
+  /** null means the text can be found by words only. */
+  embedding_model: string | null;
+  created_at: string;
+  uploaded_by_visitor: boolean;
+}
+
+/** The file's text, or an address the server loads it from. */
+export type OpenApiSource = { text: string } | { url: string };
+
+export interface OpenApiInput {
+  name: string;
+  type: string;
+  required: boolean;
+  location: string;
+  description: string;
+}
+
+export interface OpenApiOperation {
+  key: string;
+  name: string;
+  method: string;
+  path: string;
+  description: string;
+  inputs: OpenApiInput[];
+  changes_data: boolean;
+  supported: boolean;
+  reason: string | null;
+}
+
+export interface OpenApiPreview {
+  title: string;
+  version: string;
+  base_urls: string[];
+  auth: Array<{ name: string; type: string; location: string; header: string | null }>;
+  operations: OpenApiOperation[];
+}
+
+export type OpenApiUserField = "user.id" | "user.email" | "user.name" | "user.token";
+
+export interface OpenApiImportOptions {
+  selected: string[];
+  base_url: string;
+  auth_header?: string;
+  auth_value?: string;
+  user_bindings: Record<string, OpenApiUserField>;
+  approve_changes: boolean;
+}
+
+export interface OpenApiImportResult {
+  created: string[];
+  skipped: Array<{ name: string; reason: string }>;
 }
 
 interface ErrorEnvelope {
@@ -656,7 +768,8 @@ class ApiClient {
     const response = await fetch(`${this.baseUrl}${endpoint}`, {
       ...options,
       headers: {
-        "Content-Type": "application/json",
+        // The browser sets the type of an upload itself, because it has to include the boundary.
+        ...(options?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(this.getAuthToken() ? { Authorization: `Bearer ${this.getAuthToken()}` } : {}),
         ...options?.headers,
       },
@@ -862,13 +975,6 @@ class ApiClient {
     });
   }
 
-  async resumeAgentRun(conversationId: string, approved: boolean, reason?: string): Promise<ChatResponse> {
-    return this.request<ChatResponse>(`/api/agent/runs/${conversationId}/resume`, {
-      method: 'POST',
-      body: JSON.stringify({ approved, reason: reason || null }),
-    });
-  }
-
   async getConversation(id: string): Promise<Conversation> {
     return this.request<Conversation>(`/api/conversations/${id}`);
   }
@@ -988,6 +1094,114 @@ class ApiClient {
       body: JSON.stringify(payload),
     });
   }
+
+  async getShareLinks(projectId: string): Promise<ShareLink[]> {
+    return this.request<ShareLink[]>(`/api/projects/${projectId}/links`);
+  }
+
+  async createShareLink(projectId: string, payload: ShareLinkPayload): Promise<ShareLinkSecret> {
+    return this.request<ShareLinkSecret>(`/api/projects/${projectId}/links`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updateShareLink(linkId: string, payload: ShareLinkPayload): Promise<ShareLink> {
+    return this.request<ShareLink>(`/api/links/${linkId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteShareLink(linkId: string): Promise<void> {
+    return this.request<void>(`/api/links/${linkId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async replaceShareLinkSecret(linkId: string): Promise<ShareLinkSecret> {
+    return this.request<ShareLinkSecret>(`/api/links/${linkId}/secret`, {
+      method: 'POST',
+    });
+  }
+
+  async createShareLinkTestUser(linkId: string, user: ShareLinkTestUser): Promise<{ user_token: string }> {
+    return this.request<{ user_token: string }>(`/api/links/${linkId}/test-user`, {
+      method: 'POST',
+      body: JSON.stringify(user),
+    });
+  }
+
+  async getDocuments(projectId: string): Promise<ProjectDocument[]> {
+    return this.request<ProjectDocument[]>(`/api/projects/${projectId}/documents`);
+  }
+
+  async uploadDocument(projectId: string, file: File): Promise<ProjectDocument> {
+    const body = new FormData();
+    body.append('file', file);
+    return this.request<ProjectDocument>(`/api/projects/${projectId}/documents`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  async deleteDocument(projectId: string, documentId: string): Promise<void> {
+    return this.request<void>(`/api/projects/${projectId}/documents/${documentId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async previewOpenApi(projectId: string, source: OpenApiSource): Promise<OpenApiPreview> {
+    return this.request<OpenApiPreview>(`/api/projects/${projectId}/openapi/preview`, {
+      method: 'POST',
+      body: JSON.stringify(source),
+    });
+  }
+
+  async importOpenApi(
+    projectId: string,
+    source: OpenApiSource,
+    options: OpenApiImportOptions,
+  ): Promise<OpenApiImportResult> {
+    return this.request<OpenApiImportResult>(`/api/projects/${projectId}/openapi/import`, {
+      method: 'POST',
+      body: JSON.stringify({ ...source, ...options }),
+    });
+  }
+
+  // Approvals
+  async getApprovals(): Promise<WaitingApproval[]> {
+    return this.request<WaitingApproval[]>('/api/approvals');
+  }
+
+  /** approval_id ties the decision to the action that was shown, not to whatever waits now. */
+  async resumeAgentRun(conversationId: string, decision: ApprovalDecision): Promise<ChatResponse> {
+    return this.request<ChatResponse>(`/api/agent/runs/${conversationId}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ ...decision, reason: decision.reason || null }),
+    });
+  }
+}
+
+export interface WaitingApproval {
+  conversation_id: string;
+  project_api_id: string;
+  project_name: string;
+  last_message: string;
+  requested_by: string | null;
+  from_link: boolean;
+  approval: {
+    approval_id: string;
+    agent?: string | null;
+    tool_calls: PendingToolCall[];
+    requested_at: string;
+  };
+}
+
+export interface ApprovalDecision {
+  approved: boolean;
+  approval_id?: string;
+  reason?: string;
 }
 
 export const api = new ApiClient();

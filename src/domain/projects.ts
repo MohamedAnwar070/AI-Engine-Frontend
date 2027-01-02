@@ -111,5 +111,33 @@ export function useProjectMutations() {
     },
   });
 
-  return { createProject, updateProject };
+  /** The API replaces the whole project, so everything else is sent back as it is stored now. */
+  const switchToGraph = async (projectId: string) => {
+    const project = await api.getProject(projectId);
+    return updateProject.mutateAsync({
+      projectId,
+      payload: {
+        name: project.name,
+        description: project.description,
+        llm_prompt: project.llm_prompt,
+        llm_config: project.llm_config,
+        agents: project.agents ?? [],
+        mcp_servers: project.mcp_servers ?? [],
+        engine_mode: "graph",
+      },
+    });
+  };
+
+  const deleteProject = useMutation({
+    mutationFn: (projectId: string) => api.deleteProject(projectId),
+    onSuccess: (_result, projectId) => {
+      queryClient.setQueryData<Project[]>(queryKeys.projects, (current) =>
+        current?.filter((project) => project.project_api_id !== projectId),
+      );
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects });
+      queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+    },
+  });
+
+  return { createProject, updateProject, switchToGraph, deleteProject };
 }

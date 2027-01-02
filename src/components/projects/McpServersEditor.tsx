@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { ChevronRight, Plus } from "lucide-react";
 
 import { FormField } from "@/components/projects/FormField";
@@ -16,7 +16,9 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-const STORED_VALUES_NOTE = "Values are stored with the project and readable through the API by anyone who can view it.";
+/** What the API returns in place of a stored value. Sending it back keeps that value. */
+const SECRET_MASK = "********";
+const STORED_VALUES_NOTE = "After you save, values are hidden and cannot be read here again.";
 const SUMMARY_CLASS =
   "flex min-h-11 list-none items-center gap-1 rounded-sm text-sm font-medium hover:text-muted-foreground lg:min-h-6 [&::-webkit-details-marker]:hidden";
 
@@ -189,25 +191,15 @@ export function McpServersEditor({ servers, onChange, errors, agentNames }: McpS
                       Environment and folder
                     </summary>
                     <div className="mt-3 grid gap-4 md:grid-cols-2">
-                      <FormField
+                      <SecretPairs
+                        server={server}
+                        kind="env"
                         id={id("env")}
                         label="Environment variables"
-                        optional
                         hint={`One NAME=value per line. ${STORED_VALUES_NOTE}`}
                         error={errors[id("env")]}
-                      >
-                        {(control) => (
-                          <Textarea
-                            {...control}
-                            rows={3}
-                            value={server.envText}
-                            onChange={(event) => patch(server.uid, { envText: event.target.value })}
-                            autoComplete="off"
-                            spellCheck={false}
-                            className="font-mono"
-                          />
-                        )}
-                      </FormField>
+                        onChange={(envText) => patch(server.uid, { envText })}
+                      />
                       <FormField
                         id={id("cwd")}
                         label="Working folder"
@@ -234,26 +226,17 @@ export function McpServersEditor({ servers, onChange, errors, agentNames }: McpS
                       <ChevronRight className="h-4 w-4 shrink-0 group-open:rotate-90" aria-hidden="true" />
                       Headers
                     </summary>
-                    <FormField
-                      id={id("headers")}
-                      label="Request headers"
-                      optional
-                      hint={`One Name: value per line. ${STORED_VALUES_NOTE}`}
-                      error={errors[id("headers")]}
-                      className="mt-3"
-                    >
-                      {(control) => (
-                        <Textarea
-                          {...control}
-                          rows={3}
-                          value={server.headersText}
-                          onChange={(event) => patch(server.uid, { headersText: event.target.value })}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="font-mono"
-                        />
-                      )}
-                    </FormField>
+                    <div className="mt-3">
+                      <SecretPairs
+                        server={server}
+                        kind="headers"
+                        id={id("headers")}
+                        label="Request headers"
+                        hint={`One Name: value per line. ${STORED_VALUES_NOTE}`}
+                        error={errors[id("headers")]}
+                        onChange={(headersText) => patch(server.uid, { headersText })}
+                      />
+                    </div>
                   </details>
                 )}
 
@@ -276,6 +259,142 @@ export function McpServersEditor({ servers, onChange, errors, agentNames }: McpS
       ) : (
         <p className="text-sm text-muted-foreground">A project can have up to {MAX_ENTRIES} MCP servers.</p>
       )}
+    </div>
+  );
+}
+
+interface SecretPairsProps {
+  server: McpServerDraft;
+  kind: "headers" | "env";
+  id: string;
+  label: string;
+  hint: ReactNode;
+  error?: string;
+  onChange: (text: string) => void;
+}
+
+/**
+ * Stored values arrive masked. A mask line in the draft text means "keep the stored value", so those lines are shown as
+ * a list, and only the others are in the text field.
+ */
+function SecretPairs({ server, kind, id, label, hint, error, onChange }: SecretPairsProps) {
+  const { source } = server;
+  const separator = kind === "headers" ? ": " : "=";
+  const savedNames = Object.entries(source?.[kind] ?? {})
+    .filter(([, value]) => value === SECRET_MASK)
+    .map(([name]) => name);
+  const maskLine = (name: string) => `${name}${separator}${SECRET_MASK}`;
+  const maskLines = new Set(savedNames.map(maskLine));
+
+  const lines = (kind === "headers" ? server.headersText : server.envText).split("\n");
+  const kept = savedNames.filter((name) => lines.includes(maskLine(name)));
+  const typedText = lines.filter((line) => !maskLines.has(line)).join("\n");
+
+  // Mask lines go last, so a line number in an error matches the text field.
+  const update = (text: string, names: string[]) => onChange([text, ...names.map(maskLine)].join("\n"));
+
+  const replace = (name: string) => {
+    update([typedText.replace(/\n+$/, ""), `${name}${separator}`].filter(Boolean).join("\n"), kept.filter((item) => item !== name));
+    requestAnimationFrame(() => {
+      const field = document.getElementById(id);
+      field?.focus();
+      if (field instanceof HTMLTextAreaElement) field.setSelectionRange(field.value.length, field.value.length);
+    });
+  };
+
+  const keep = (name: string) => {
+    const others = typedText.split("\n").filter((line) => line.split(separator.trim())[0].trim() !== name);
+    update(others.join("\n"), [...kept, name]);
+  };
+
+  // The server keeps hidden values only for the same server at the same place.
+  const targetChanged =
+    !!source &&
+    (server.name.trim() !== source.name ||
+      (server.transport === "stdio"
+        ? server.command.trim() !== (source.command ?? "") || server.argsText !== (source.args ?? []).join("\n")
+        : server.url.trim() !== (source.url ?? "")));
+
+  return (
+    <div className="min-w-0 space-y-3">
+      {savedNames.length ? (
+        <div className="space-y-2">
+          <p className="text-sm font-medium">Saved {kind === "headers" ? "headers" : "variables"}</p>
+          <ul className="divide-y rounded-md border">
+            {savedNames.map((name) => {
+              const isKept = kept.includes(name);
+              return (
+                <li key={name} className="flex flex-wrap items-center justify-between gap-x-3 py-1 pl-3 pr-1 text-sm">
+                  <div className="min-w-0">
+                    <p className="break-all font-mono">{name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {isKept ? "Saved, hidden" : "The saved value is removed when you save the project"}
+                    </p>
+                  </div>
+                  <div className="flex">
+                    {isKept ? (
+                      <>
+                        <Button type="button" size="sm" variant="ghost" aria-label={`Replace ${name}`} onClick={() => replace(name)}>
+                          Replace
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Remove ${name}`}
+                          onClick={() => update(typedText, kept.filter((item) => item !== name))}
+                        >
+                          Remove
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Keep the saved value of ${name}`}
+                        onClick={() => keep(name)}
+                      >
+                        Keep saved value
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {targetChanged && kept.length ? (
+            <p role="alert" className="rounded-md bg-warning-surface p-3 text-sm [overflow-wrap:anywhere]">
+              You changed where this server is or what it is called. Hidden values are not sent to a new place, so enter{" "}
+              {kept.join(", ")} again with Replace.
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              If you change the name, {kind === "headers" ? "URL" : "command or arguments"} of this server, you have to
+              enter these values again.
+            </p>
+          )}
+        </div>
+      ) : null}
+      <FormField
+        id={id}
+        label={savedNames.length ? `New or replaced ${kind === "headers" ? "headers" : "variables"}` : label}
+        optional
+        hint={hint}
+        error={error}
+      >
+        {(control) => (
+          <Textarea
+            {...control}
+            rows={3}
+            value={typedText}
+            onChange={(event) => update(event.target.value, kept)}
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono"
+          />
+        )}
+      </FormField>
     </div>
   );
 }

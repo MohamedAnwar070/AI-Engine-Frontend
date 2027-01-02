@@ -1,4 +1,4 @@
-import type { AgentDefinition, EngineMode, HttpToolConfig, LLMConfig, Node, NodeRuntime, Project } from "@/lib/api";
+import type { AgentDefinition, EngineMode, HttpToolConfig, LLMConfig, Node, NodeRuntime, NodeSchema, Project } from "@/lib/api";
 
 /** Canonical Perfect Engine package (v2). */
 export interface PortableProject {
@@ -13,10 +13,7 @@ export interface PortableProject {
 export interface PortableNode {
   name: string;
   description: string;
-  node_schema: {
-    inputs: Record<string, string>;
-    outputs: Record<string, string>;
-  };
+  node_schema: NodeSchema;
   runtime: NodeRuntime;
   tool_code: string;
   http_config?: HttpToolConfig | null;
@@ -70,10 +67,7 @@ function asNode(raw: Partial<Node> & Record<string, unknown>): PortableNode | nu
   const name = String(raw.name || "").trim();
   if (!name || !/^[a-zA-Z0-9_]+$/.test(name)) return null;
 
-  const schema = (raw.node_schema || raw.schema || { inputs: {}, outputs: {} }) as {
-    inputs?: Record<string, string>;
-    outputs?: Record<string, string>;
-  };
+  const schema = (raw.node_schema || raw.schema || {}) as Partial<NodeSchema>;
 
   const runtime = (String(raw.runtime || "javascript").toLowerCase() as NodeRuntime) || "javascript";
 
@@ -81,6 +75,8 @@ function asNode(raw: Partial<Node> & Record<string, unknown>): PortableNode | nu
     name,
     description: String(raw.description || name),
     node_schema: {
+      // Keeps input descriptions, optional inputs and anything added later.
+      ...schema,
       inputs: schema.inputs || {},
       outputs: schema.outputs || {},
     },

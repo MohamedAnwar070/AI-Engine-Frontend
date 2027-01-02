@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useNode, useNodeMutations } from "@/domain/nodes";
-import type { HttpToolConfig, NodeRuntime } from "@/lib/api";
+import type { HttpToolConfig, NodeRuntime, NodeSchema } from "@/lib/api";
 
 const DEFAULT_JS_CODE = `async function executeNode(inputs) {
   // Access inputs: inputs.field_name
@@ -37,12 +37,13 @@ const DEFAULT_PYTHON_CODE = `def execute_node(inputs):
 const SELECT_CLASS =
   "h-11 w-full rounded-md border border-input bg-card px-3 text-base hover:border-foreground/60 md:text-sm lg:h-9";
 
-type FieldName = "name" | "description" | "url" | "headers" | "body" | "code";
+type FieldName = "name" | "description" | "url" | "query" | "headers" | "body" | "code";
 
 const FIELD_IDS: Record<FieldName, string> = {
   name: "tool-name",
   description: "tool-description",
   url: "tool-http-url",
+  query: "tool-http-query",
   headers: "tool-http-headers",
   body: "tool-http-body",
   code: "tool-code",
@@ -76,8 +77,53 @@ function Field({ id, label, help, error, children }: FieldProps) {
   );
 }
 
-const toFields = (schema: Record<string, string>): SchemaField[] =>
-  Object.entries(schema).map(([name, type]) => ({ id: `saved-${name}`, name, type }));
+const PLACEHOLDERS = [
+  { code: "{{field}}", help: "The input with that name, chosen by the assistant." },
+  { code: "{{user.id}}", help: "The id of the signed-in user, as your website sends it." },
+  { code: "{{user.email}}", help: "The user's email." },
+  { code: "{{user.name}}", help: "The user's name." },
+  { code: "{{user.token}}", help: "The user's own token for your API." },
+  { code: "{{env:NAME}}", help: "An environment variable on the server. Use it for keys, so they are not saved here." },
+];
+
+const USER_PLACEHOLDER = /\{\{\s*user\./;
+
+const toFields = (schema: Record<string, string>, details?: NodeSchema): SchemaField[] =>
+  Object.entries(schema).map(([name, type]) => ({
+    id: `saved-${name}`,
+    name,
+    type,
+    description: details?.descriptions?.[name],
+    optional: details?.optional?.includes(name),
+  }));
+
+const toSchema = (fields: SchemaField[]) =>
+  Object.fromEntries(fields.filter((field) => field.name.trim()).map((field) => [field.name.trim(), field.type]));
+
+/** Everything stored with the schema that this form does not show goes back unchanged. */
+function buildNodeSchema(inputs: SchemaField[], outputs: SchemaField[], stored?: NodeSchema): NodeSchema {
+  const named = inputs.filter((field) => field.name.trim());
+  const isUnknown = (name: string) => !(name in (stored?.inputs ?? {}));
+  return {
+    ...stored,
+    inputs: toSchema(inputs),
+    outputs: toSchema(outputs),
+    descriptions: {
+      ...Object.fromEntries(Object.entries(stored?.descriptions ?? {}).filter(([name]) => isUnknown(name))),
+      ...Object.fromEntries(
+        named
+          .filter((field) => field.description?.trim())
+          .map((field) => [field.name.trim(), field.description!.trim()]),
+      ),
+    },
+    optional: [
+      ...new Set([
+        ...(stored?.optional ?? []).filter((name) => isUnknown(name) && !named.some((field) => field.name.trim() === name)),
+        ...named.filter((field) => field.optional).map((field) => field.name.trim()),
+      ]),
+    ],
+  };
+}
 
 export default function NodeForm() {
   const { projectId, nodeId } = useParams();
@@ -98,7 +144,9 @@ export default function NodeForm() {
     http_method: "POST" as HttpToolConfig["method"],
     http_url: "",
     http_headers: '{\n  "Content-Type": "application/json"\n}',
+    http_query: "",
     http_body: "",
+    http_body_mode: "text" as NonNullable<HttpToolConfig["body_mode"]>,
   });
 
   const [testDialogOpen, setTestDialogOpen] = useState(false);
@@ -127,12 +175,14 @@ export default function NodeForm() {
         requires_approval: existingNode.requires_approval ?? false,
         dependencies: (existingNode.dependencies || []).join(", "),
         runtime: existingNode.runtime || "javascript",
-        inputs: toFields(existingNode.node_schema.inputs),
+        inputs: toFields(existingNode.node_schema.inputs, existingNode.node_schema),
         outputs: toFields(existingNode.node_schema.outputs),
         tool_code: existingNode.tool_code || (existingNode.runtime === "python" ? DEFAULT_PYTHON_CODE : DEFAULT_JS_CODE),
         http_method: http?.method || "POST",
         http_url: http?.url || "",
         http_headers: JSON.stringify(http?.headers || { "Content-Type": "application/json" }, null, 2),
+        http_query: Object.keys(http?.query_template ?? {}).length ? JSON.stringify(http?.query_template, null, 2) : "",
+        http_body_mode: http?.body_mode ?? "text",
         http_body:
           http?.body_template !== undefined && http?.body_template !== null
             ? JSON.stringify(http.body_template, null, 2)
@@ -185,6 +235,15 @@ export default function NodeForm() {
       } catch {
         nextErrors.headers = "Headers are not valid JSON. Check for missing quotes or commas.";
       }
+      let query_template: Record<string, unknown> = {};
+      try {
+        query_template = formData.http_query.trim() ? JSON.parse(formData.http_query) : {};
+        if (typeof query_template !== "object" || query_template === null || Array.isArray(query_template)) {
+          nextErrors.query = 'Query values must be a JSON object, for example {"status": "{{status}}"}.';
+        }
+      } catch {
+        nextErrors.query = "Query values are not valid JSON. Check for missing quotes or commas.";
+      }
       let body_template: unknown = undefined;
       if (formData.http_body.trim()) {
         try {
@@ -194,10 +253,13 @@ export default function NodeForm() {
         }
       }
       http_config = {
+        ...existingNode?.http_config,
         method: formData.http_method,
         url: formData.http_url.trim(),
         headers,
+        query_template,
         body_template,
+        body_mode: formData.http_body_mode,
       };
     } else if (!formData.tool_code.trim()) {
       nextErrors.code = "Enter the code this tool runs.";
@@ -210,16 +272,6 @@ export default function NodeForm() {
       return;
     }
 
-    const arrayToSchema = (fields: SchemaField[]) => {
-      const schema: Record<string, string> = {};
-      fields.forEach((field) => {
-        if (field.name && field.name.trim()) {
-          schema[field.name.trim()] = field.type;
-        }
-      });
-      return schema;
-    };
-
     const nodeData = {
       project_api_id: projectId!,
       name: formData.name,
@@ -231,10 +283,7 @@ export default function NodeForm() {
         .map((value) => value.trim())
         .filter(Boolean),
       runtime: formData.runtime,
-      node_schema: {
-        inputs: arrayToSchema(formData.inputs),
-        outputs: arrayToSchema(formData.outputs),
-      },
+      node_schema: buildNodeSchema(formData.inputs, formData.outputs, existingNode?.node_schema),
       tool_code: formData.runtime === "http" ? "" : formData.tool_code,
       http_config,
     };
@@ -272,6 +321,13 @@ export default function NodeForm() {
   }
 
   const isPython = formData.runtime === "python";
+  const testAction = existingNode ? (
+    <Button type="button" variant="outline" onClick={() => setTestDialogOpen(true)}>
+      Test tool
+    </Button>
+  ) : (
+    <p className="text-sm text-muted-foreground">You can test the tool after you create it.</p>
+  );
 
   return (
     <PageContainer title={existingNode ? `Edit ${existingNode.name}` : "New tool"} back={back}>
@@ -330,7 +386,10 @@ export default function NodeForm() {
           </Field>
         </div>
 
-        <Section title="Inputs" description="Values the tool needs before it can run.">
+        <Section
+          title="Inputs"
+          description="Values the assistant fills in. A description tells it what to enter. It may leave out an input that is not required."
+        >
           <SchemaBuilder kind="input" fields={formData.inputs} onChange={(inputs) => update({ inputs })} />
         </Section>
 
@@ -341,13 +400,26 @@ export default function NodeForm() {
         {formData.runtime === "http" ? (
           <Section
             title="HTTP request"
-            description={
-              <>
-                Put an input into the URL, headers or body with <code className="font-mono">{"{{input_name}}"}</code>.
-              </>
-            }
+            description="The request this tool sends. The URL, query values, headers and body can contain the placeholders below."
+            actions={testAction}
           >
             <div className="space-y-5">
+              <div className="space-y-3 rounded-lg border bg-card p-4 text-sm">
+                <h3>Placeholders</h3>
+                <dl className="space-y-2">
+                  {PLACEHOLDERS.map(({ code, help }) => (
+                    <div key={code} className="grid gap-x-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
+                      <dt className="font-mono">{code}</dt>
+                      <dd className="text-muted-foreground">{help}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="text-muted-foreground">
+                  The server fills in the user values. The assistant never sees them and cannot change them, which keeps
+                  each person to their own data. They work only on a share link for users your website has signed in.
+                  Anywhere else, a tool that uses one fails.
+                </p>
+              </div>
               <div className="grid gap-5 sm:grid-cols-[8rem_minmax(0,1fr)]">
                 <Field id="tool-http-method" label="Method">
                   {(props) => (
@@ -380,6 +452,24 @@ export default function NodeForm() {
                   )}
                 </Field>
               </div>
+              <Field
+                id={FIELD_IDS.query}
+                label="Query values (JSON, optional)"
+                help="Added to the end of the URL, for any method. A value that is only a placeholder is left out when its input is missing."
+                error={errors.query}
+              >
+                {(props) => (
+                  <Textarea
+                    {...props}
+                    value={formData.http_query}
+                    onChange={(e) => update({ http_query: e.target.value }, "query")}
+                    placeholder='{"status": "{{status}}"}'
+                    rows={4}
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                )}
+              </Field>
               <Field id={FIELD_IDS.headers} label="Headers (JSON)" error={errors.headers}>
                 {(props) => (
                   <Textarea
@@ -395,7 +485,7 @@ export default function NodeForm() {
               <Field
                 id={FIELD_IDS.body}
                 label="Body (JSON, optional)"
-                help="Leave empty to send the tool's inputs. GET, HEAD and DELETE send these values in the URL instead."
+                help="Leave empty to send the tool's inputs, or enter {} to send an empty object. GET, HEAD and DELETE send no body: these values go in the URL, and are ignored if there are query values."
                 error={errors.body}
               >
                 {(props) => (
@@ -410,20 +500,29 @@ export default function NodeForm() {
                   />
                 )}
               </Field>
+              <Field
+                id="tool-http-body-mode"
+                label="Values in the body"
+                help="Applies to a body value that is only a placeholder. Many APIs refuse a number that is sent as text."
+              >
+                {(props) => (
+                  <select
+                    {...props}
+                    value={formData.http_body_mode}
+                    onChange={(e) => update({ http_body_mode: e.target.value as "text" | "json" })}
+                    className={SELECT_CLASS}
+                  >
+                    <option value="text">Send every value as text</option>
+                    <option value="json">Keep numbers, true or false, and lists as they are</option>
+                  </select>
+                )}
+              </Field>
             </div>
           </Section>
         ) : (
           <Section
             title="Code"
-            actions={
-              existingNode ? (
-                <Button type="button" variant="outline" onClick={() => setTestDialogOpen(true)}>
-                  Test tool
-                </Button>
-              ) : (
-                <p className="text-sm text-muted-foreground">You can test the tool after you create it.</p>
-              )
-            }
+            actions={testAction}
           >
             <Field
               id={FIELD_IDS.code}
@@ -530,6 +629,7 @@ export default function NodeForm() {
           toolCode={formData.tool_code}
           projectId={projectId!}
           nodeName={existingNode.name}
+          needsUser={USER_PLACEHOLDER.test(JSON.stringify(existingNode.http_config ?? {}))}
         />
       ) : null}
     </PageContainer>

@@ -103,5 +103,17 @@ export function useNodeMutations(projectId?: string) {
     },
   });
 
-  return { createNode, updateNode };
+  const deleteNode = useMutation({
+    mutationFn: (nodeId: string) => api.deleteNode(nodeId),
+    onSuccess: (_result, nodeId) => {
+      queryClient.setQueryData<Node[]>(queryKeys.nodes(projectId), (current) =>
+        current?.filter((node) => node.node_id !== nodeId),
+      );
+      queryClient.removeQueries({ queryKey: queryKeys.node(nodeId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.nodes(projectId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+    },
+  });
+
+  return { createNode, updateNode, deleteNode };
 }

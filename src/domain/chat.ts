@@ -152,7 +152,11 @@ export function useChatSession(projectId?: string, initialConversationId?: strin
 
   const resolveApprovalMutation = useMutation({
     mutationFn: async ({ approved, reason }: { approved: boolean; reason?: string }) => {
-      return api.resumeAgentRun(conversationId!, approved, reason);
+      return api.resumeAgentRun(conversationId!, {
+        approved,
+        approval_id: pendingApproval?.approval_id,
+        reason,
+      });
     },
     onSuccess: (response) => {
       if (response.status === "awaiting_approval") {

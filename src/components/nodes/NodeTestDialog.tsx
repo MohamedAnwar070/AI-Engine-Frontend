@@ -24,6 +24,8 @@ interface NodeTestDialogProps {
   toolCode: string;
   projectId: string;
   nodeName: string;
+  /** The saved tool uses a value of the signed-in user, and a test has no user. */
+  needsUser?: boolean;
 }
 
 type InputKind = "string" | "number" | "integer" | "boolean" | "array" | "object";
@@ -146,7 +148,7 @@ function TestResult({ response }: { response: ExecuteNodeResponse }) {
   );
 }
 
-export function NodeTestDialog({ isOpen, onClose, schema, toolCode, projectId, nodeName }: NodeTestDialogProps) {
+export function NodeTestDialog({ isOpen, onClose, schema, toolCode, projectId, nodeName, needsUser }: NodeTestDialogProps) {
   const baseId = useId();
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -209,6 +211,13 @@ export function NodeTestDialog({ isOpen, onClose, schema, toolCode, projectId, n
           </DialogDescription>
         </DialogHeader>
 
+        {needsUser ? (
+          <p className="rounded-md bg-warning-surface p-3 text-sm">
+            This tool uses details of the signed-in user, and a test has no user, so it will fail here. To try it, open a
+            link in the Share tab with "Try it as a user".
+          </p>
+        ) : null}
+
         <form onSubmit={handleRun} noValidate className="min-w-0 space-y-6">
           <div className="grid gap-6 md:grid-cols-2">
             <section aria-labelledby={`${baseId}-inputs`} className="min-w-0 space-y-4">
@@ -226,13 +235,18 @@ export function NodeTestDialog({ isOpen, onClose, schema, toolCode, projectId, n
                 const shared = {
                   id,
                   "aria-invalid": error ? true : undefined,
-                  "aria-describedby": error ? `${id}-error` : undefined,
+                  "aria-describedby":
+                    [field.description ? `${id}-help` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") ||
+                    undefined,
                 };
                 return (
                   <div key={field.id} className="space-y-1.5">
                     <Label htmlFor={id} className="block break-all leading-normal">
                       <span className="font-mono">{field.name.trim()}</span>{" "}
-                      <span className="font-normal text-muted-foreground">{field.type}</span>
+                      <span className="font-normal text-muted-foreground">
+                        {field.type}
+                        {field.optional ? ", optional" : ""}
+                      </span>
                     </Label>
                     {kind === "boolean" ? (
                       <Select
@@ -268,6 +282,11 @@ export function NodeTestDialog({ isOpen, onClose, schema, toolCode, projectId, n
                         className="font-mono"
                       />
                     )}
+                    {field.description ? (
+                      <p id={`${id}-help`} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                        {field.description}
+                      </p>
+                    ) : null}
                     {error ? (
                       <p id={`${id}-error`} className="text-sm text-destructive">
                         {error}

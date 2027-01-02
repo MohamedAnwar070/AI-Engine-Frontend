@@ -31,6 +31,7 @@ export function ModelDialog({ group, row, initialModel = "", onClose }: ModelDia
   const [priority, setPriority] = useState(String(row?.priority ?? 100));
   const [context, setContext] = useState(row?.limits?.context_window ? String(row.limits.context_window) : "");
   const [errors, setErrors] = useState<FormErrors>({});
+  const keySource = group.rows.find((item) => item.has_api_key);
   const saving = create.isPending || update.isPending;
 
   const submit = async (event: FormEvent) => {
@@ -61,21 +62,25 @@ export function ModelDialog({ group, row, initialModel = "", onClose }: ModelDia
         });
         toast.success("Model saved");
       } else {
+        // The server reuses a key only for the same provider and address, so both come from the row that has it.
+        const source = keySource ?? group.rows[0];
         const created = await create.mutateAsync({
           ...shared,
           name: `${group.label}: ${shared.model}`,
           provider: group.provider as LLMProviderKey,
-          base_url: group.isCustom ? group.baseUrl : "",
-          api_key_env: group.rows[0].api_key_env,
-          api_key: "",
+          base_url: source.base_url,
+          api_key_env: source.api_key_env,
+          ...(keySource ? { copy_key_from: keySource.provider_id } : {}),
           auth_type: group.authType,
+          auth_header: source.auth_header,
+          auth_query_param: source.auth_query_param,
           api_format: group.apiFormat,
           tier: group.tier,
           limits_note: "",
           ...(contextWindow ? { limits: { context_window: contextWindow } } : {}),
         });
         if (needsKey(created)) {
-          toast.warning(`Model added without a key. Enter the API key again in the settings for ${group.label}.`);
+          toast.warning(`Model added, but it has no API key. Enter one in the settings for ${group.label}.`);
         } else {
           toast.success("Model added");
         }
@@ -94,7 +99,9 @@ export function ModelDialog({ group, row, initialModel = "", onClose }: ModelDia
           <DialogDescription className="[overflow-wrap:anywhere]">
             {row
               ? `Changes apply to this model in ${group.label}.`
-              : `Uses the endpoint and auth type of ${group.label}. A key saved in its settings is not copied, so enter it there again after adding the model.`}
+              : `Uses the endpoint, auth type${keySource ? " and API key" : ""} of ${group.label}.${
+                  keySource || group.authType === "none" ? "" : " No API key is saved there yet, so add one in its settings."
+                }`}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} noValidate className="min-w-0 space-y-4">
