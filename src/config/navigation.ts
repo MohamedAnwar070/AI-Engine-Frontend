@@ -1,7 +1,10 @@
-import { Activity, BookOpen, FolderKanban, Home, type LucideIcon, Plug, Settings } from "lucide-react";
+import { createElement, type ReactNode } from "react";
+import { Activity, BookOpen, ClipboardCheck, FolderKanban, Home, type LucideIcon, Plug, Settings } from "lucide-react";
+
+import { ApprovalsNavLabel } from "@/components/approvals/ApprovalsNavLabel";
 
 export interface NavItem {
-  title: string;
+  title: ReactNode;
   href: string;
   icon: LucideIcon;
   /** Permissions required to see this item. Empty or missing means visible to any signed-in user. */
@@ -24,7 +27,10 @@ export const navigationGroups: NavGroup[] = [
   },
   {
     label: "Run",
-    items: [{ title: "Operations", href: "/operations", icon: Activity, permissions: ["monitoring:read"] }],
+    items: [
+      { title: createElement(ApprovalsNavLabel), href: "/approvals", icon: ClipboardCheck, permissions: ["agent:approve"] },
+      { title: "Operations", href: "/operations", icon: Activity, permissions: ["monitoring:read"] },
+    ],
   },
   {
     label: "Setup",

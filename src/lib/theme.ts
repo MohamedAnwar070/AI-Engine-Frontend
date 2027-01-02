@@ -10,13 +10,22 @@ const FONT_SIZES: Record<FontSize, string> = { small: "14px", medium: "16px", la
 const listeners = new Set<() => void>();
 const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)");
 
+/** Some browsers block storage, and the page must still open then. */
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 export function getTheme(): Theme {
-  const saved = localStorage.getItem(THEME_KEY);
+  const saved = read(THEME_KEY);
   return saved === "light" || saved === "dark" ? saved : "auto";
 }
 
 export function getFontSize(): FontSize {
-  const saved = localStorage.getItem(FONT_SIZE_KEY);
+  const saved = read(FONT_SIZE_KEY);
   return saved === "small" || saved === "large" ? saved : "medium";
 }
 
